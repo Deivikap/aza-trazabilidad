@@ -3,7 +3,7 @@ import io
 
 import pytest
 from django.core.management import call_command
-from django.db import DatabaseError, connection
+from django.db import DatabaseError, connection, transaction
 
 from trazabilidad import mongo
 from trazabilidad.models import EventoAuditoria, Inspeccion
@@ -43,10 +43,10 @@ def test_422_valores_invalidos(client, datos, token):
 def test_trigger_bd_impide_update_y_delete_por_sql_directo(client, datos, token):
     post(client, token, payload())
     with pytest.raises(DatabaseError):
-        with connection.cursor() as c:
+        with transaction.atomic(), connection.cursor() as c:
             c.execute("UPDATE trazabilidad_inspeccion SET estado_original='RECHAZADO'")
     with pytest.raises(DatabaseError):
-        with connection.cursor() as c:
+        with transaction.atomic(), connection.cursor() as c:
             c.execute("DELETE FROM trazabilidad_inspeccion")
     assert Inspeccion.objects.get().estado_original == "APROBADO"
 
@@ -54,10 +54,10 @@ def test_trigger_bd_impide_update_y_delete_por_sql_directo(client, datos, token)
 def test_trigger_bd_bitacora_solo_insercion(client, datos, token):
     post(client, token, payload())
     with pytest.raises(DatabaseError):
-        with connection.cursor() as c:
+        with transaction.atomic(), connection.cursor() as c:
             c.execute("DELETE FROM trazabilidad_eventoauditoria")
     with pytest.raises(DatabaseError):
-        with connection.cursor() as c:
+        with transaction.atomic(), connection.cursor() as c:
             c.execute("UPDATE trazabilidad_eventoauditoria SET resultado='FALLO'")
     assert EventoAuditoria.objects.exists()
 
