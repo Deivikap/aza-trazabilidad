@@ -1,13 +1,30 @@
-{% extends "trazabilidad/base.html" %}{% block title %}Ingresar{% endblock %}
+{% extends "trazabilidad/base.html" %}{% load static %}{% block title %}Ingresar · Aceros AZA{% endblock %}
 {% block content %}
 <div class="row justify-content-center"><div class="col-md-5"><div class="card shadow-sm"><div class="card-body p-4">
-<h1 class="h4 brand mb-1">Plataforma de Trazabilidad AZA</h1><p class="text-muted">Inicia sesión para continuar.</p>
-{% if form.errors %}<div class="alert alert-danger">Credenciales inválidas.</div>{% endif %}
+<div class="d-flex align-items-center gap-3 mb-3">
+  <img src="{% static 'trazabilidad/logo_aza.png' %}" alt="Aceros AZA" class="login-logo">
+  <div>
+    <h1 class="h5 brand mb-0">Aceros AZA · Trazabilidad</h1>
+    <div class="small text-muted">Monitoreo y Control de Trefilado ({{ app_version }})</div>
+  </div>
+</div>
+{% if captcha_error %}<div class="alert alert-danger">Verificación de seguridad (CAPTCHA) incorrecta. Intenta nuevamente.</div>
+{% elif form.errors %}<div class="alert alert-danger">Credenciales inválidas.</div>{% endif %}
 <form method="post">{% csrf_token %}
 <div class="mb-3"><label class="form-label" for="id_username">Usuario</label><input class="form-control" id="id_username" name="username" autofocus required></div>
 <div class="mb-3"><label class="form-label" for="id_password">Contraseña</label><input class="form-control" id="id_password" type="password" name="password" required></div>
+{% if captcha_enabled %}
+<div class="mb-3">
+  <label class="form-label" for="id_captcha">Verificación anti-automatización (CAPTCHA)</label>
+  <div class="d-flex align-items-center gap-2 mb-2">
+    <img src="{{ captcha_img }}" alt="{{ captcha_alt }}" class="captcha-img">
+    <a class="btn btn-outline-secondary btn-sm" href="{% url 'login' %}">Otro código</a>
+  </div>
+  <input class="form-control" id="id_captcha" name="captcha" inputmode="numeric" autocomplete="off" placeholder="Ingresa el resultado numérico" required>
+</div>
+{% endif %}
 <input type="hidden" name="next" value="{{ next }}">
 <button class="btn btn-aza w-100">Ingresar</button></form>
 <p class="small mt-3 mb-1"><a href="{% url 'password_reset' %}">¿Olvidaste tu contraseña?</a></p>
-<p class="small text-muted mb-0">Tras {{ max_intentos_login }} intentos fallidos la cuenta se bloquea {{ minutos_bloqueo }} minutos.</p>
+<p class="small text-muted mb-0">Tras {{ max_intentos_login }} intentos fallidos la cuenta se bloquea {{ minutos_bloqueo }} minutos (rate limiting activo). El Supervisor puede desbloquear cuentas en turno.</p>
 </div></div></div></div>{% endblock %}

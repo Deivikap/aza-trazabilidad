@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django import forms
 from django.contrib.auth import get_user_model, password_validation
 from django.contrib.auth.models import Group
@@ -9,8 +11,11 @@ User = get_user_model()
 
 
 class ObservacionForm(forms.Form):
-    contenido = forms.CharField(max_length=500, widget=forms.Textarea(attrs={"rows": 3, "class": "form-control"}),
-                                label="Observación operativa")
+    contenido = forms.CharField(
+        max_length=500,
+        widget=forms.Textarea(attrs={"rows": 3, "class": "form-control"}),
+        label="Observación operativa",
+    )
 
     def clean_contenido(self):
         v = self.cleaned_data["contenido"].strip()
@@ -80,18 +85,77 @@ class UsuarioEditarForm(forms.Form):
 
 
 class RecetaForm(forms.ModelForm):
+    espesor_mm = forms.DecimalField(
+        max_digits=5, decimal_places=2, required=False, initial=Decimal("5.50"), label="Espesor alambrón (mm)"
+    )
+    tipo_acero = forms.CharField(
+        max_length=40, required=False, initial="SAE 1006", label="Tipo de acero"
+    )
+    rendimiento_km = forms.DecimalField(
+        max_digits=5, decimal_places=2, required=False, initial=Decimal("8.00"), label="Rendimiento palanquilla (km/batch)"
+    )
+    angulo_ideal = forms.DecimalField(
+        max_digits=6, decimal_places=3, required=False, initial=Decimal("0.000"), label="Ángulo ideal de salida (°)"
+    )
+
     class Meta:
         model = Receta
-        fields = ["codigo", "nombre", "tol_angular_min", "tol_angular_max", "activa"]
+        fields = [
+            "codigo", "nombre", "espesor_mm", "tipo_acero", "rendimiento_km",
+            "angulo_ideal", "tol_angular_min", "tol_angular_max", "activa",
+        ]
+        labels = {
+            "codigo": "Código receta",
+            "nombre": "Descripción",
+            "tol_angular_min": "Tolerancia angular mín. (°)",
+            "tol_angular_max": "Tolerancia angular máx. (°)",
+            "activa": "Activa",
+        }
+
+    def clean_espesor_mm(self):
+        v = self.cleaned_data.get("espesor_mm")
+        return Decimal("5.50") if v is None else v
+
+    def clean_tipo_acero(self):
+        v = (self.cleaned_data.get("tipo_acero") or "").strip()
+        return v or "SAE 1006"
+
+    def clean_rendimiento_km(self):
+        v = self.cleaned_data.get("rendimiento_km")
+        return Decimal("8.00") if v is None else v
+
+    def clean_angulo_ideal(self):
+        v = self.cleaned_data.get("angulo_ideal")
+        if v is not None:
+            return v
+        lo = self.cleaned_data.get("tol_angular_min")
+        hi = self.cleaned_data.get("tol_angular_max")
+        if lo is not None and hi is not None:
+            return ((lo + hi) / Decimal("2")).quantize(Decimal("0.001"))
+        return Decimal("0.000")
 
 
 class LoteForm(forms.ModelForm):
+    motivo_cambio = forms.CharField(
+        max_length=300,
+        required=False,
+        label="Motivo del cambio de estado (auditoría)",
+        widget=forms.TextInput(attrs={"class": "form-control", "placeholder": "Ej: Cierre de turno tras revisión"}),
+    )
+
     class Meta:
         model = Lote
         fields = ["codigo", "estado"]
 
 
 class BatchForm(forms.ModelForm):
+    motivo_cambio = forms.CharField(
+        max_length=300,
+        required=False,
+        label="Motivo del cambio de estado (auditoría)",
+        widget=forms.TextInput(attrs={"class": "form-control", "placeholder": "Ej: Término de palanquilla de 8 km"}),
+    )
+
     class Meta:
         model = Batch
         fields = ["codigo", "lote", "receta", "estado"]
@@ -117,3 +181,16 @@ class DecisionLoteForm(forms.Form):
 
     def clean_comentario(self):
         return self.cleaned_data.get("comentario", "").strip()
+
+
+class CambioEstadoOperacionalForm(forms.Form):
+    entidad = forms.ChoiceField(choices=[("LOTE", "Lote"), ("BATCH", "Batch"), ("ALARMA", "Alarma")])
+    registro_id = forms.IntegerField(min_value=1)
+    estado_nuevo = forms.CharField(max_length=20)
+    motivo = forms.CharField(max_length=300)
+
+    def clean_motivo(self):
+        m = self.cleaned_data.get("motivo", "").strip()
+        if len(m) < 5:
+            raise forms.ValidationError("Debes indicar un motivo descriptivo (mínimo 5 caracteres) para auditar el cambio.")
+        return m

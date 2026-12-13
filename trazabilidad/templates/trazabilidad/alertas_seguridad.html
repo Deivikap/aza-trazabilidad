@@ -1,0 +1,103 @@
+{% extends "trazabilidad/base.html" %}{% block title %}Alertas de seguridad y desbloqueo · Aceros AZA{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+  <div>
+    <h1 class="h4 mb-0">Alertas de seguridad y habilitación rápida</h1>
+    <div class="small text-muted">Notificaciones en tiempo real ante bloqueos o intentos fallidos reiterados · Habilitación ágil de operadores en turno</div>
+  </div>
+  <div class="d-flex gap-2">
+    <a class="btn btn-sm {% if estado == 'ABIERTA' %}btn-aza{% else %}btn-outline-secondary{% endif %}" href="?estado=ABIERTA">Abiertas</a>
+    <a class="btn btn-sm {% if estado == 'RESUELTA' %}btn-aza{% else %}btn-outline-secondary{% endif %}" href="?estado=RESUELTA">Resueltas</a>
+  </div>
+</div>
+
+<div class="card mb-4">
+  <div class="card-header">Alertas de acceso en tiempo real</div>
+  <div class="table-responsive">
+    <table class="table table-sm bg-white align-middle mb-0">
+      <thead><tr><th>Fecha</th><th>Tipo</th><th>Usuario</th><th>Intentos</th><th>IP origen</th><th>Estado</th><th>Acción rápida</th></tr></thead>
+      <tbody>
+      {% for a in alertas %}
+        <tr>
+          <td class="small">{{ a.fecha_hora|date:"d/m/Y H:i:s" }}</td>
+          <td><span class="badge estado-{{ a.tipo }}">{{ a.get_tipo_display }}</span></td>
+          <td><b>{{ a.username }}</b></td>
+          <td>{{ a.intentos }}</td>
+          <td class="small">{{ a.ip_origen|default:"—" }}</td>
+          <td class="small">{{ a.get_estado_display }}{% if a.resuelta_por %} ({{ a.resuelta_por.username }}){% endif %}</td>
+          <td>
+            {% if a.estado == 'ABIERTA' %}
+            <form method="post" action="{% url 'desbloquear_usuario' a.username %}">{% csrf_token %}
+              <button class="btn btn-sm btn-aza-green">Desbloquear acceso</button>
+            </form>
+            {% else %}
+            <span class="small text-muted">{{ a.motivo_resolucion }}</span>
+            {% endif %}
+          </td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="7" class="text-muted text-center">No hay alertas de seguridad {{ estado|lower }}s.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="row g-3">
+  <div class="col-lg-6">
+    <div class="card h-100">
+      <div class="card-header">Habilitación rápida de operadores en turno</div>
+      <div class="table-responsive">
+        <table class="table table-sm bg-white align-middle mb-0">
+          <thead><tr><th>Usuario</th><th>Nombre</th><th>Estado</th><th>Acción</th></tr></thead>
+          <tbody>
+          {% for op in operadores %}
+            <tr>
+              <td><b>{{ op.username }}</b></td>
+              <td>{{ op.first_name|default:"—" }}</td>
+              <td>{% if op.is_active %}<span class="badge estado-APROBADO">Activo</span>{% else %}<span class="badge estado-RECHAZADO">Inactivo</span>{% endif %}</td>
+              <td>
+                <form method="post" action="{% url 'habilitar_operador' op.pk %}">{% csrf_token %}
+                  <button class="btn btn-sm btn-outline-success">Habilitar / Desbloquear</button>
+                </form>
+              </td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="4" class="text-muted text-center">No hay operadores registrados.</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-6">
+    <div class="card h-100">
+      <div class="card-header">Intentos fallidos registrados en django-axes</div>
+      <div class="table-responsive">
+        <table class="table table-sm bg-white align-middle mb-0">
+          <thead><tr><th>Usuario</th><th>IP</th><th>Fallos</th><th>Último intento</th><th></th></tr></thead>
+          <tbody>
+          {% for att in intentos_axes %}
+            <tr>
+              <td><b>{{ att.username|default:"—" }}</b></td>
+              <td class="small">{{ att.ip_address|default:"—" }}</td>
+              <td>{{ att.failures_since_start }}</td>
+              <td class="small">{{ att.attempt_time|date:"d/m/Y H:i" }}</td>
+              <td>
+                {% if att.username %}
+                <form method="post" action="{% url 'desbloquear_usuario' att.username %}">{% csrf_token %}
+                  <button class="btn btn-sm btn-outline-secondary">Reset</button>
+                </form>
+                {% endif %}
+              </td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="5" class="text-muted text-center">Sin bloqueos activos en caché de acceso.</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

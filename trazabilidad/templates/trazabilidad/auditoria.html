@@ -1,10 +1,21 @@
 {% extends "trazabilidad/base.html" %}{% block content %}
-<h1 class="h4 mb-3">Bitácora de auditoría <span class="badge text-bg-secondary">solo lectura</span></h1>
+<div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+  <h1 class="h4 mb-0">Bitácora de auditoría <span class="badge text-bg-secondary">solo lectura</span></h1>
+  <span class="small text-muted">Cola Outbox MongoDB pendiente: <b>{{ pendientes_outbox }}</b></span>
+</div>
 <form class="row g-2 mb-3 bg-white p-3 border rounded" method="get">
 <div class="col-md-2"><input type="date" class="form-control" name="desde" aria-label="Desde" value="{{ g.desde }}"></div><div class="col-md-2"><input type="date" class="form-control" name="hasta" aria-label="Hasta" value="{{ g.hasta }}"></div>
 <div class="col-md-3"><input class="form-control" name="accion" aria-label="Acción" placeholder="Acción" value="{{ g.accion }}"></div><div class="col-md-2"><input class="form-control" name="usuario" aria-label="Usuario" placeholder="Usuario" value="{{ g.usuario }}"></div>
 <div class="col-md-2"><select class="form-select" name="resultado" aria-label="Resultado"><option value="">Todos</option><option value="EXITO" {% if g.resultado == 'EXITO' %}selected{% endif %}>Éxito</option><option value="FALLO" {% if g.resultado == 'FALLO' %}selected{% endif %}>Fallo</option></select></div>
 <div class="col-md-1"><button class="btn btn-aza btn-sm">Filtrar</button></div></form>
-<div class="table-responsive"><table class="table table-sm bg-white"><thead><tr><th>Fecha</th><th>Usuario</th><th>Origen</th><th>Acción</th><th>Entidad</th><th>Registro</th><th>Resultado</th><th>IP</th></tr></thead><tbody>
+<div class="table-responsive mb-4"><table class="table table-sm bg-white"><thead><tr><th>Fecha</th><th>Usuario</th><th>Origen</th><th>Acción</th><th>Entidad</th><th>Registro</th><th>Resultado</th><th>IP</th></tr></thead><tbody>
 {% for e in pagina %}<tr><td>{{ e.fecha_hora|date:"d/m/Y H:i:s" }}</td><td>{{ e.usuario.username|default:"—" }}</td><td>{{ e.origen }}</td><td>{{ e.accion }}</td><td>{{ e.entidad_afectada }}</td><td>{{ e.id_registro_afectado }}</td><td>{{ e.resultado }}</td><td>{{ e.detalle_ip }}</td></tr>{% empty %}<tr><td colspan="8" class="text-center text-muted">Sin eventos.</td></tr>{% endfor %}</tbody></table></div>
-{% include "trazabilidad/_paginacion.html" %}{% endblock %}
+{% include "trazabilidad/_paginacion.html" %}
+
+{% if cambios_estado %}
+<h2 class="h6 mt-4 mb-2">Últimos cambios de estado operacional auditados</h2>
+<div class="table-responsive"><table class="table table-sm bg-white"><thead><tr><th>Fecha</th><th>Usuario</th><th>Entidad</th><th>Código</th><th>Cambio</th><th>Motivo</th></tr></thead><tbody>
+{% for c in cambios_estado %}<tr><td class="small">{{ c.fecha_hora|date:"d/m/Y H:i:s" }}</td><td><b>{{ c.usuario.username }}</b></td><td>{{ c.get_entidad_display }}</td><td><code>{{ c.codigo_entidad }}</code></td><td>{{ c.estado_anterior }} → {{ c.estado_nuevo }}</td><td>{{ c.motivo }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% endif %}
+{% endblock %}

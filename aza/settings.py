@@ -107,6 +107,7 @@ AUTH_PASSWORD_VALIDATORS = [
 AUTHENTICATION_BACKENDS = ["axes.backends.AxesStandaloneBackend", "django.contrib.auth.backends.ModelBackend"]
 AXES_FAILURE_LIMIT = "trazabilidad.security.obtener_limite_intentos"
 AXES_COOLOFF_TIME = "trazabilidad.security.obtener_tiempo_bloqueo"
+AXES_LOCKOUT_PARAMETERS = [["username", "ip_address"]]
 AXES_LOCKOUT_TEMPLATE = "trazabilidad/bloqueado.html"
 AXES_RESET_ON_SUCCESS = True
 SESSION_COOKIE_HTTPONLY = True
@@ -167,5 +168,8 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # Reglas de negocio configurables
+APP_VERSION = "v4.0.0"
+APP_AUTOR = "David Matías González Soto"
+LOGIN_CAPTCHA_ENABLED = os.environ.get("LOGIN_CAPTCHA_ENABLED", "1") == "1"
 ALARMA_RECHAZOS_SEGUIDOS = 3
 EXPORT_MAX_FILAS = 10000

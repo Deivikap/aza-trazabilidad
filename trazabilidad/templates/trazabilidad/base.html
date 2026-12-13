@@ -1,12 +1,15 @@
 {% load static %}<!doctype html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{% block title %}Trazabilidad AZA{% endblock %}</title>
-<link href="{% static "trazabilidad/bootstrap.min.css" %}" rel="stylesheet">
-<link href="{% static "trazabilidad/aza.css" %}" rel="stylesheet">
+<title>{% block title %}Aceros AZA · Trazabilidad{% endblock %}</title>
+<link href="{% static 'trazabilidad/bootstrap.min.css' %}" rel="stylesheet">
+<link href="{% static 'trazabilidad/aza.css' %}" rel="stylesheet">
 </head><body class="bg-light">
 {% if user.is_authenticated %}
 <nav class="navbar navbar-expand-xl navbar-aza no-print"><div class="container-fluid px-3">
- <a class="navbar-brand brand me-3" href="{% url 'dashboard' %}">AZA · Trazabilidad</a>
+ <a class="navbar-brand brand me-2" href="{% url 'dashboard' %}">
+   <img src="{% static 'trazabilidad/logo_aza.png' %}" alt="Aceros AZA" class="brand-logo">
+   <span>AZA · Trazabilidad</span>
+ </a>
  <button class="navbar-toggler" type="button" aria-label="Abrir navegación" data-bs-toggle="collapse" data-bs-target="#nv"><span class="navbar-toggler-icon"></span></button>
  <div id="nv" class="collapse navbar-collapse"><ul class="navbar-nav me-auto">
   <li class="nav-item"><a class="nav-link" href="{% url 'dashboard' %}">Dashboard</a></li>
@@ -14,13 +17,15 @@
   <li class="nav-item"><a class="nav-link" href="{% url 'trazabilidad' %}">Trazabilidad</a></li>
   {% if es_supervisor or es_admin %}
   <li class="nav-item"><a class="nav-link" href="{% url 'rendimiento' %}">Rendimiento</a></li>
-  <li class="nav-item"><a class="nav-link" href="{% url 'informe_gestion' %}">Informe gestión</a></li>{% endif %}
+  <li class="nav-item"><a class="nav-link" href="{% url 'informe_gestion' %}">Informe gestión</a></li>
+  <li class="nav-item"><a class="nav-link" href="{% url 'alertas_seguridad' %}">Seguridad{% if alertas_seg_abiertas %} <span class="badge bg-danger">{{ alertas_seg_abiertas }}</span>{% endif %}</a></li>{% endif %}
   {% if es_supervisor %}<li class="nav-item"><a class="nav-link" href="{% url 'revision_lotes' %}">Revisión lotes</a></li>{% endif %}
   {% if es_operador or es_supervisor %}<li class="nav-item"><a class="nav-link" href="{% url 'alarmas' %}">Alarmas</a></li>{% endif %}
   {% if es_admin %}
   <li class="nav-item"><a class="nav-link" href="{% url 'usuarios' %}">Usuarios</a></li>
   <li class="nav-item"><a class="nav-link" href="{% url 'lotes' %}">Lotes y batches</a></li>
   <li class="nav-item"><a class="nav-link" href="{% url 'recetas' %}">Recetas</a></li>
+  <li class="nav-item"><a class="nav-link" href="{% url 'estados_operacionales' %}">Estados</a></li>
   <li class="nav-item"><a class="nav-link" href="{% url 'auditoria' %}">Auditoría</a></li>{% endif %}
  </ul>
  <span class="me-2 small text-muted text-nowrap">{{ user.get_full_name|default:user.username }} · <b>{{ rol }}</b></span>
@@ -30,6 +35,12 @@
 {% for m in messages %}<div class="alert alert-{% if m.tags == 'error' %}danger{% else %}{{ m.tags|default:'info' }}{% endif %} no-print">{{ m }}</div>{% endfor %}
 {% block content %}{% endblock %}
 </main>
-<script src="{% static "trazabilidad/bootstrap.bundle.min.js" %}"></script>
-<script src="{% static "trazabilidad/aza_charts.js" %}"></script>
+<footer class="footer-aza no-print">
+  <div class="container d-flex flex-wrap justify-content-between align-items-center gap-2">
+    <div><b>Aceros AZA · Plataforma de Trazabilidad del Trefilado</b> · <code>{{ app_version }}</code></div>
+    <div>Elaborado por <b>{{ app_autor }}</b> · Ingeniería en Ciberseguridad INACAP · <a href="{% url 'acerca_de' %}">Acerca de</a></div>
+  </div>
+</footer>
+<script src="{% static 'trazabilidad/bootstrap.bundle.min.js' %}"></script>
+<script src="{% static 'trazabilidad/aza_charts.js' %}"></script>
 </body></html>

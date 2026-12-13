@@ -3,9 +3,10 @@
 <h1 class="h4 my-3">Inspección {{ i.id_externo }}</h1>
 <div class="row g-3"><div class="col-md-6"><div class="card"><div class="card-body"><dl class="row mb-0">
 <dt class="col-5">Fecha y hora</dt><dd class="col-7">{{ i.fecha_hora|date:"d/m/Y H:i:s.u" }}</dd>
+<dt class="col-5">Operador en turno</dt><dd class="col-7"><b>{{ i.operador|default:"Sin asignar" }}</b></dd>
 <dt class="col-5">Medición angular</dt><dd class="col-7">{{ i.medicion_angular }}°</dd>
 <dt class="col-5">Lote / Batch</dt><dd class="col-7">{{ i.batch.lote.codigo }} / {{ i.batch.codigo }}</dd>
-<dt class="col-5">Receta</dt><dd class="col-7">{{ i.batch.receta.codigo|default:"— sin receta —" }}</dd>
+<dt class="col-5">Receta</dt><dd class="col-7">{% if i.batch.receta %}{{ i.batch.receta.codigo }} ({{ i.batch.receta.espesor_mm }} mm · {{ i.batch.receta.tipo_acero }} · {{ i.batch.receta.rendimiento_km }} km){% else %}— sin receta —{% endif %}</dd>
 <dt class="col-5">Límites usados</dt><dd class="col-7">{% if i.limite_min is not None %}{{ i.limite_min }}° a {{ i.limite_max }}°{% else %}—{% endif %}</dd>
 </dl></div></div></div>
 <div class="col-md-6"><div class="card"><div class="card-body"><div class="small text-muted mb-1">Clasificación original · solo lectura · fuente: cámara de trefilado</div>
@@ -23,7 +24,7 @@
   {% if mostrar_payload %}
   <div class="card-body">
     {% if payload_error %}
-      <div class="alert alert-warning small mb-0">No se pudo consultar MongoDB en este momento. El registro relacional en MariaDB sigue íntegro.</div>
+      <div class="alert alert-warning small mb-0">No se pudo consultar MongoDB en este momento. El registro relacional y la cola Outbox conservan la integridad.</div>
     {% elif payload_json %}
       <pre class="json-payload bg-light border rounded p-3 small mb-0">{{ payload_json }}</pre>
     {% else %}

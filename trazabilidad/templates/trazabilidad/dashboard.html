@@ -1,26 +1,110 @@
-{% extends "trazabilidad/base.html" %}{% block content %}
+{% extends "trazabilidad/base.html" %}{% load static %}{% block content %}
 <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
-  <h1 class="h4 mb-0">Dashboard de indicadores</h1>
-  {% if es_supervisor or es_admin %}<a class="btn btn-outline-secondary btn-sm" href="{% url 'informe_gestion' %}">Ver informe de gestión</a>{% endif %}
+  <div>
+    <h1 class="h4 mb-0">Dashboard de monitoreo y trazabilidad</h1>
+    <div class="small text-muted">Proceso de trefilado · Cámara de alta velocidad (1.660 fps · Jetson NVIDIA)</div>
+  </div>
+  <div class="d-flex flex-wrap gap-2">
+    {% if es_supervisor or es_admin %}
+      <a class="btn btn-aza-green btn-sm" href="{% url 'informe_gestion' %}">Informe de gestión</a>
+      <a class="btn btn-outline-secondary btn-sm" href="{% url 'rendimiento' %}">Rendimiento</a>
+    {% endif %}
+  </div>
 </div>
-<div class="row g-3 mb-4">
-<div class="col-6 col-md-3"><div class="card"><div class="card-body"><div class="text-muted small">Inspecciones</div><div class="kpi">{{ total }}</div></div></div></div>
-<div class="col-6 col-md-3"><div class="card"><div class="card-body"><div class="text-muted small">Aprobadas</div><div class="kpi">{{ aprobadas }}</div></div></div></div>
-<div class="col-6 col-md-3"><div class="card"><div class="card-body"><div class="text-muted small">Rechazadas ({{ pct_rechazo }} %)</div><div class="kpi">{{ rechazadas }}</div></div></div></div>
-<div class="col-6 col-md-3"><div class="card"><div class="card-body"><div class="text-muted small">Alarmas abiertas</div><div class="kpi">{{ alarmas_abiertas }}</div></div></div></div>
+
+{% if visor %}
+<div class="card dual-card shadow-sm mb-4">
+  <div class="card-header bg-white d-flex flex-wrap justify-content-between align-items-center gap-2">
+    <div><b>Visualización dual en tiempo real — Última salida de cabeza del alambrón</b></div>
+    <span class="badge estado-{{ visor.nivel }}">{{ visor.inspeccion.get_estado_original_display }} · {{ visor.angulo|floatformat:3 }}°</span>
+  </div>
+  <div class="card-body">
+    <div class="row g-3 align-items-stretch">
+      <div class="col-lg-5">
+        <div class="cam-frame-box h-100 d-flex flex-column">
+          <img src="{% static 'trazabilidad/alambron_camara.jpg' %}" alt="Captura de cámara de alta velocidad de la cabeza del alambrón saliendo del bloque de trefilado" class="cam-frame-img flex-grow-1">
+          <div class="cam-meta">
+            <div><b>ID:</b> {{ visor.inspeccion.id_externo }} · <b>Fecha:</b> {{ visor.inspeccion.fecha_hora|date:"d/m/Y H:i:s" }}</div>
+            <div><b>Lote / Batch:</b> {{ visor.inspeccion.batch.lote.codigo }} / {{ visor.inspeccion.batch.codigo }}</div>
+            <div><b>Receta:</b> {% if visor.receta %}{{ visor.receta.codigo }} ({{ visor.receta.espesor_mm }} mm · {{ visor.receta.tipo_acero }} · {{ visor.receta.rendimiento_km }} km){% else %}Sin receta asignada{% endif %}</div>
+            <div><b>Operador en turno:</b> {{ visor.inspeccion.operador|default:"Sin asignar" }}</div>
+          </div>
+        </div>
+      </div>
+      <div class="col-lg-4">
+        <div class="polar-box h-100 d-flex flex-column justify-content-center">
+          <canvas class="chart-canvas" data-chart="polar" data-source="dash-chart-polar" role="img" aria-label="Visor polar del ángulo de salida de la cabeza del alambrón"></canvas>
+        </div>
+      </div>
+      <div class="col-lg-3 d-flex flex-column justify-content-between gap-2">
+        <div class="border rounded p-3 bg-light">
+          <div class="small text-muted">Ángulo medido</div>
+          <div class="h3 mb-0 brand">{{ visor.angulo|floatformat:3 }}°</div>
+          <div class="small text-muted mt-1">Ideal: {{ visor.ideal|floatformat:2 }}° · Desviación: <b>{{ visor.delta|floatformat:3 }}°</b></div>
+          <div class="small text-muted">Tolerancia: {{ visor.tol_min }}° a {{ visor.tol_max }}°</div>
+        </div>
+        <div class="alert estado-{{ visor.nivel }} mb-0 py-2 px-3 small">
+          <div class="fw-semibold mb-1">Guía de ajuste operativo:</div>
+          {{ visor.accion }}
+        </div>
+        <a class="btn btn-outline-secondary btn-sm" href="{% url 'detalle' visor.inspeccion.pk %}">Ver detalle y respaldo MongoDB</a>
+      </div>
+    </div>
+  </div>
 </div>
+{{ chart_polar|json_script:"dash-chart-polar" }}
+{% endif %}
+
+<form class="row g-2 align-items-end mb-3 bg-white p-3 border rounded" method="get">
+  <div class="col-sm-4 col-md-3">
+    <label class="form-label small mb-1" for="d_per">Período de análisis</label>
+    <select id="d_per" name="periodo" class="form-select form-select-sm">
+      <option value="todo" {% if periodo == 'todo' %}selected{% endif %}>Todo el histórico</option>
+      <option value="24h" {% if periodo == '24h' %}selected{% endif %}>Últimas 24 horas</option>
+      <option value="7d" {% if periodo == '7d' %}selected{% endif %}>Últimos 7 días</option>
+      <option value="30d" {% if periodo == '30d' %}selected{% endif %}>Últimos 30 días</option>
+    </select>
+  </div>
+  <div class="col-sm-4 col-md-3">
+    <label class="form-label small mb-1" for="d_rec">Receta</label>
+    <select id="d_rec" name="receta" class="form-select form-select-sm">
+      <option value="">Todas las recetas</option>
+      {% for r in recetas_filtro %}<option value="{{ r.codigo }}" {% if receta_f == r.codigo %}selected{% endif %}>{{ r.codigo }} ({{ r.espesor_mm }} mm)</option>{% endfor %}
+    </select>
+  </div>
+  <div class="col-sm-4 col-md-6 d-flex gap-2">
+    <button class="btn btn-aza btn-sm">Aplicar filtros</button>
+    <a class="btn btn-link btn-sm" href="{% url 'dashboard' %}">Limpiar</a>
+  </div>
+</form>
+
 <div class="row g-3 mb-4">
-<div class="col-lg-5"><div class="card h-100"><div class="card-header">Distribución de clasificaciones</div><div class="card-body"><canvas class="chart-canvas" data-chart="estados" data-source="dash-chart-estados" role="img" aria-label="Distribución de inspecciones aprobadas, rechazadas y sin receta"></canvas></div></div></div>
-<div class="col-lg-7"><div class="card h-100"><div class="card-header">Evolución reciente de medición angular (°)</div><div class="card-body"><canvas class="chart-canvas" data-chart="angulo" data-source="dash-chart-angulo" role="img" aria-label="Evolución angular de las últimas inspecciones"></canvas></div></div></div>
+  <div class="col-6 col-md-3"><div class="card"><div class="card-body"><div class="text-muted small">Inspecciones</div><div class="kpi-dark">{{ total }}</div><div class="small text-muted">Desv. prom.: {% if desv_stats.prom is not None %}{{ desv_stats.prom }}°{% else %}—{% endif %}</div></div></div></div>
+  <div class="col-6 col-md-3"><div class="card"><div class="card-body"><div class="text-muted small">Aprobadas</div><div class="kpi-ok">{{ aprobadas }}</div><div class="small text-muted">Dentro de tolerancia</div></div></div></div>
+  <div class="col-6 col-md-3"><div class="card"><div class="card-body"><div class="text-muted small">Rechazadas ({{ pct_rechazo }} %)</div><div class="kpi-danger">{{ rechazadas }}</div><div class="small text-muted">Desv. máx.: {% if desv_stats.max is not None %}{{ desv_stats.max }}°{% else %}—{% endif %}</div></div></div></div>
+  <div class="col-6 col-md-3"><div class="card"><div class="card-body"><div class="text-muted small">Alarmas abiertas</div><div class="kpi">{{ alarmas_abiertas }}</div><div class="small text-muted">Sin receta: {{ sin_receta }}</div></div></div></div>
+</div>
+
+<div class="row g-3 mb-4">
+  <div class="col-lg-4"><div class="card h-100"><div class="card-header">Distribución de clasificaciones</div><div class="card-body"><canvas class="chart-canvas" data-chart="estados" data-source="dash-chart-estados" role="img" aria-label="Distribución de inspecciones aprobadas, rechazadas y sin receta"></canvas></div></div></div>
+  <div class="col-lg-4"><div class="card h-100"><div class="card-header">Evolución reciente angular (°)</div><div class="card-body"><canvas class="chart-canvas" data-chart="angulo" data-source="dash-chart-angulo" role="img" aria-label="Evolución angular de las últimas inspecciones"></canvas></div></div></div>
+  <div class="col-lg-4"><div class="card h-100"><div class="card-header">Tendencia de rechazos y desviaciones</div><div class="card-body"><canvas class="chart-canvas" data-chart="tendencia" data-source="dash-chart-tendencia" role="img" aria-label="Tendencia diaria de rechazos y desviación angular promedio"></canvas></div></div></div>
 </div>
 {{ chart_estados|json_script:"dash-chart-estados" }}
 {{ chart_angulo|json_script:"dash-chart-angulo" }}
-<div class="row g-3">
-<div class="col-md-6"><div class="card"><div class="card-header">Por turno</div><div class="table-responsive"><table class="table mb-0"><thead><tr><th>Turno</th><th>Inspecciones</th><th>Rechazadas</th></tr></thead>
-{% for t,n,r in por_turno %}<tr><td>{{ t }}</td><td>{{ n }}</td><td>{{ r }}</td></tr>{% empty %}<tr><td colspan="3" class="text-muted">Sin datos</td></tr>{% endfor %}</table></div></div></div>
-<div class="col-md-6"><div class="card"><div class="card-header">Por receta</div><div class="table-responsive"><table class="table mb-0"><thead><tr><th>Receta</th><th>Inspecciones</th><th>Rechazadas</th></tr></thead>
-{% for t,n,r in por_receta %}<tr><td>{{ t }}</td><td>{{ n }}</td><td>{{ r }}</td></tr>{% empty %}<tr><td colspan="3" class="text-muted">Sin datos</td></tr>{% endfor %}</table></div></div></div>
+{{ chart_tendencia|json_script:"dash-chart-tendencia" }}
+
+<div class="row g-3 mb-4">
+  <div class="col-md-6"><div class="card h-100"><div class="card-header">Comparativo por turno</div><div class="table-responsive"><table class="table table-sm mb-0"><thead><tr><th>Turno</th><th>Inspecciones</th><th>Rechazadas</th><th>% Rechazo</th></tr></thead>
+  {% for t,n,r,p in por_turno_det %}<tr><td>{{ t }}</td><td>{{ n }}</td><td>{{ r }}</td><td><b>{{ p }} %</b></td></tr>{% empty %}<tr><td colspan="4" class="text-muted">Sin datos</td></tr>{% endfor %}</table></div></div></div>
+  <div class="col-md-6"><div class="card h-100"><div class="card-header">Comparativo por receta</div><div class="table-responsive"><table class="table table-sm mb-0"><thead><tr><th>Receta</th><th>Espesor / Acero</th><th>Insp.</th><th>Rech.</th><th>%</th></tr></thead>
+  {% for t,n,r,p,esp,ac in por_receta_det %}<tr><td><b>{{ t }}</b></td><td class="small">{% if esp %}{{ esp }} mm · {{ ac }}{% else %}—{% endif %}</td><td>{{ n }}</td><td>{{ r }}</td><td><b>{{ p }} %</b></td></tr>{% empty %}<tr><td colspan="5" class="text-muted">Sin datos</td></tr>{% endfor %}</table></div></div></div>
+  <div class="col-md-6"><div class="card h-100"><div class="card-header">Comparativo por lote</div><div class="table-responsive"><table class="table table-sm mb-0"><thead><tr><th>Lote</th><th>Inspecciones</th><th>Rechazadas</th><th>% Rechazo</th></tr></thead>
+  {% for c,n,r,p in por_lote %}<tr><td><b>{{ c }}</b></td><td>{{ n }}</td><td>{{ r }}</td><td><b>{{ p }} %</b></td></tr>{% empty %}<tr><td colspan="4" class="text-muted">Sin datos</td></tr>{% endfor %}</table></div></div></div>
+  <div class="col-md-6"><div class="card h-100"><div class="card-header">Comparativo por batch</div><div class="table-responsive"><table class="table table-sm mb-0"><thead><tr><th>Batch</th><th>Receta</th><th>Insp.</th><th>Rech.</th><th>%</th></tr></thead>
+  {% for c,rec,n,r,p in por_batch %}<tr><td><b>{{ c }}</b></td><td class="small">{{ rec }}</td><td>{{ n }}</td><td>{{ r }}</td><td><b>{{ p }} %</b></td></tr>{% empty %}<tr><td colspan="5" class="text-muted">Sin datos</td></tr>{% endfor %}</table></div></div></div>
 </div>
-<h2 class="h6 mt-4">Últimas inspecciones</h2>
-<div class="table-responsive"><table class="table table-sm bg-white"><tbody>{% for i in recientes %}<tr><td><a href="{% url 'detalle' i.pk %}">{{ i.id_externo }}</a></td><td>{{ i.batch.codigo }}</td><td>{{ i.medicion_angular }}°</td><td><span class="badge estado-{{ i.estado_original }}">{% if i.estado_original == 'APROBADO' %}[OK] {% elif i.estado_original == 'RECHAZADO' %}[!] {% endif %}{{ i.get_estado_original_display }}</span></td></tr>{% endfor %}</tbody></table></div>
+
+<h2 class="h6 mt-2">Últimas inspecciones</h2>
+<div class="table-responsive"><table class="table table-sm bg-white"><thead><tr><th>ID externo</th><th>Batch</th><th>Operador</th><th>Ángulo</th><th>Estado original</th></tr></thead><tbody>{% for i in recientes %}<tr><td><a href="{% url 'detalle' i.pk %}">{{ i.id_externo }}</a></td><td>{{ i.batch.codigo }}</td><td>{{ i.operador|default:"—" }}</td><td>{{ i.medicion_angular }}°</td><td><span class="badge estado-{{ i.estado_original }}">{% if i.estado_original == 'APROBADO' %}[OK] {% elif i.estado_original == 'RECHAZADO' %}[!] {% endif %}{{ i.get_estado_original_display }}</span></td></tr>{% endfor %}</tbody></table></div>
 {% endblock %}

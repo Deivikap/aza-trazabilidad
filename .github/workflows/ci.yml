@@ -1,7 +1,7 @@
 name: ci
 on: [push, pull_request]
 jobs:
-  pruebas:
+  pruebas-mariadb:
     runs-on: ubuntu-24.04
     services:
       mariadb:
@@ -22,6 +22,30 @@ jobs:
         with: {python-version: "3.12"}
       - run: sudo apt-get update && sudo apt-get install -y libmariadb-dev pkg-config gcc
       - run: pip install -r requirements-dev.txt bandit pip-audit pytest-cov
-      - run: pytest -v --cov=trazabilidad
+      - run: pytest -v --cov=trazabilidad --cov-report=term-missing
       - run: bandit -r trazabilidad aza -x trazabilidad/tests
       - run: pip-audit -r requirements.txt
+
+  pruebas-postgresql:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env: {POSTGRES_PASSWORD: root, POSTGRES_DB: aza_trazabilidad}
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd="pg_isready -U postgres" --health-interval=5s --health-retries=20
+    env:
+      DB_ENGINE: postgres
+      DB_HOST: 127.0.0.1
+      DB_PORT: "5432"
+      DB_USER: postgres
+      DB_PASSWORD: root
+      DB_NAME: aza_trazabilidad
+      DB_SSLMODE: disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -r requirements-render.txt pytest pytest-django pytest-cov mongomock
+      - run: pytest -v --cov=trazabilidad

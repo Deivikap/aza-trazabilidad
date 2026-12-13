@@ -108,11 +108,12 @@ def triggers_restaurados(django_db_blocker):
     yield
     import importlib
     from django.db import connection as cx
-    if cx.vendor != "mysql":
+    if cx.vendor not in ("mysql", "postgresql"):
         return
     m = importlib.import_module("trazabilidad.migrations.0002_triggers_inmutabilidad")
+    sqls = m._mysql() if cx.vendor == "mysql" else m._postgresql()
     with django_db_blocker.unblock(), cx.cursor() as c:
-        for sql in m._mysql():
+        for sql in sqls:
             c.execute(sql)
 
 
@@ -120,20 +121,28 @@ def triggers_restaurados(django_db_blocker):
 def quitar_triggers(transactional_db, django_db_blocker):
     yield
     from django.db import connection as cx
-    if cx.vendor != "mysql":
-        return
-    with cx.cursor() as c:
-        for t in ("trg_insp_no_update", "trg_insp_no_delete", "trg_aud_no_update", "trg_aud_no_delete"):
-            c.execute(f"DROP TRIGGER IF EXISTS {t}")
+    if cx.vendor == "mysql":
+        with cx.cursor() as c:
+            for t in ("trg_insp_no_update", "trg_insp_no_delete", "trg_aud_no_update", "trg_aud_no_delete"):
+                c.execute(f"DROP TRIGGER IF EXISTS {t}")
+    elif cx.vendor == "postgresql":
+        with cx.cursor() as c:
+            for stmt in (
+                "DROP TRIGGER IF EXISTS trg_insp_no_update ON trazabilidad_inspeccion;",
+                "DROP TRIGGER IF EXISTS trg_insp_no_delete ON trazabilidad_inspeccion;",
+                "DROP TRIGGER IF EXISTS trg_aud_no_update ON trazabilidad_eventoauditoria;",
+                "DROP TRIGGER IF EXISTS trg_aud_no_delete ON trazabilidad_eventoauditoria;",
+            ):
+                c.execute(stmt)
 
 
 def test_concurrencia_mismo_id_externo_un_solo_201(triggers_restaurados, quitar_triggers, datos, token):
-    """Ocho envíos simultáneos del mismo id_externo: MariaDB (UNIQUE) deja exactamente un 201 y el resto 409."""
+    """Ocho envíos simultáneos del mismo id_externo: MariaDB/PostgreSQL (UNIQUE) deja exactamente un 201 y el resto 409."""
     import threading
     from django.db import connections
     from django.test import Client
-    if connection.vendor != "mysql":
-        pytest.skip("Requiere MariaDB real (conexiones concurrentes); en SQLite en memoria no aplica.")
+    if connection.vendor not in ("mysql", "postgresql"):
+        pytest.skip("Requiere MariaDB o PostgreSQL real (conexiones concurrentes); en SQLite en memoria no aplica.")
     codigos, barrera = [], threading.Barrier(8)
 
     def enviar():

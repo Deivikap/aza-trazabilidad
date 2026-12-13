@@ -2,13 +2,14 @@ from django.contrib.auth import views as auth
 from django.urls import path
 
 from . import views
-from .views_password import ConfirmarReset, SolicitarReset
 from .api import IngestaView
+from .views_password import ConfirmarReset, SolicitarReset
 
 urlpatterns = [
     path("healthz/", views.healthz, name="healthz"),
+    path("acerca-de/", views.acerca_de, name="acerca_de"),
     path("", views.dashboard, name="dashboard"),
-    path("login/", auth.LoginView.as_view(template_name="trazabilidad/login.html"), name="login"),
+    path("login/", views.LoginConCaptchaView.as_view(), name="login"),
     path("password/recuperar/", SolicitarReset.as_view(), name="password_reset"),
     path("password/recuperar/enviado/", auth.PasswordResetDoneView.as_view(template_name="trazabilidad/password_reset_done.html"), name="password_reset_done"),
     path("password/restablecer/<uidb64>/<token>/", ConfirmarReset.as_view(), name="password_reset_confirm"),
@@ -24,6 +25,10 @@ urlpatterns = [
     path("trazabilidad/", views.trazabilidad, name="trazabilidad"),
     path("alarmas/", views.alarmas, name="alarmas"),
     path("alarmas/<int:pk>/reconocer/", views.reconocer, name="reconocer"),
+    path("seguridad/alertas/", views.alertas_seguridad, name="alertas_seguridad"),
+    path("seguridad/desbloquear/<str:username>/", views.desbloquear_usuario, name="desbloquear_usuario"),
+    path("seguridad/habilitar/<int:pk>/", views.habilitar_operador, name="habilitar_operador"),
+    path("administracion/estados/", views.estados_operacionales, name="estados_operacionales"),
     path("administracion/usuarios/", views.usuarios, name="usuarios"),
     path("administracion/seguridad/", views.config_seguridad, name="config_seguridad"),
     path("administracion/usuarios/<int:pk>/editar/", views.usuario_editar, name="usuario_editar"),

@@ -4,28 +4,89 @@ from collections import defaultdict
 from datetime import datetime, time, timedelta
 from decimal import Decimal
 
+from axes.models import AccessAttempt
+from axes.utils import reset as axes_reset
+from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import get_user_model
-from django.contrib.auth.decorators import login_required
+from django.contrib.auth import views as auth_views
+from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
+from django.db import DatabaseError
 from django.db.models import Avg, Count, Max, Min, ProtectedError, Q
-from django.http import Http404, HttpResponse
+from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from . import mongo
 from .audit import registrar
+from .captcha import generar_captcha, validar_captcha
 from .forms import (
-    BatchForm, ConfiguracionSeguridadForm, DecisionLoteForm, LoteForm,
-    ObservacionForm, RecetaForm, UsuarioEditarForm, UsuarioForm,
+    BatchForm,
+    CambioEstadoOperacionalForm,
+    ConfiguracionSeguridadForm,
+    DecisionLoteForm,
+    LoteForm,
+    ObservacionForm,
+    RecetaForm,
+    UsuarioEditarForm,
+    UsuarioForm,
 )
-from .models import Alarma, Batch, ConfiguracionSeguridad, EventoAuditoria, Inspeccion, Lote, Observacion, Receta
-from django.conf import settings
+from .models import (
+    Alarma,
+    AlertaSeguridad,
+    Batch,
+    CambioEstadoOperacional,
+    ColaReconciliacionMongo,
+    ConfiguracionSeguridad,
+    EventoAuditoria,
+    Inspeccion,
+    Lote,
+    Observacion,
+    Receta,
+)
 from .roles import ADMIN, OPERADOR, ROLES, SUPERVISOR, role_of, role_required
+from .services import reconciliar_pendientes
 
 User = get_user_model()
 TODOS = ROLES
+
+
+class LoginConCaptchaView(auth_views.LoginView):
+    """Autenticación con CAPTCHA visual propio (CSP-safe) + rate limiting django-axes."""
+    template_name = "trazabilidad/login.html"
+
+    def get_context_data(self, **kwargs):
+        ctx = super().get_context_data(**kwargs)
+        ctx["captcha_enabled"] = getattr(settings, "LOGIN_CAPTCHA_ENABLED", True)
+        if ctx["captcha_enabled"]:
+            img_uri, alt_txt = generar_captcha(self.request)
+            ctx["captcha_img"] = img_uri
+            ctx["captcha_alt"] = alt_txt
+        return ctx
+
+    def post(self, request, *args, **kwargs):
+        if getattr(settings, "LOGIN_CAPTCHA_ENABLED", True):
+            respuesta = request.POST.get("captcha", "")
+            if not validar_captcha(request, respuesta):
+                uname = str(request.POST.get("username", ""))[:64]
+                registrar(request, "CAPTCHA_FALLIDO", "FALLO", "Usuario", uname)
+                form = self.get_form()
+                form.add_error(None, "Verificación de seguridad (CAPTCHA) incorrecta. Intenta nuevamente.")
+                ctx = self.get_context_data(form=form)
+                ctx["captcha_error"] = True
+                return self.render_to_response(ctx)
+        return super().post(request, *args, **kwargs)
+
+
+def acerca_de(request):
+    """Sección Acerca de: propósito industrial, versión, autoría, arquitectura y normativas."""
+    return render(request, "trazabilidad/acerca_de.html", {
+        "total_inspecciones": Inspeccion.objects.count(),
+        "total_recetas": Receta.objects.count(),
+        "pendientes_outbox": ColaReconciliacionMongo.objects.filter(sincronizado=False).count(),
+    })
 
 
 def turno_de(dt):
@@ -49,28 +110,185 @@ def _serie_angular(qs, limite=25):
     ]
 
 
+def _datos_visor_dual(insp):
+    """Construye los datos de la visualización dual en tiempo real (foto + visor angular polar)."""
+    if insp is None:
+        return None, None
+    rec = insp.batch.receta
+    ideal = float(rec.angulo_ideal) if rec is not None else 0.0
+    ang = float(insp.medicion_angular)
+    tol_min = float(insp.limite_min) if insp.limite_min is not None else (float(rec.tol_angular_min) if rec else -1.5)
+    tol_max = float(insp.limite_max) if insp.limite_max is not None else (float(rec.tol_angular_max) if rec else 1.5)
+    delta = round(ang - ideal, 3)
+
+    if insp.estado_original == "SIN_RECETA":
+        accion = "Asignar receta al batch antes de ajustar velocidad"
+        nivel = "SIN_RECETA"
+    elif ang < tol_min:
+        accion = f"Adelantar velocidad de línea (+{abs(delta):.2f}° bajo tolerancia)"
+        nivel = "RECHAZADO"
+    elif ang > tol_max:
+        accion = f"Retrasar velocidad de línea (−{abs(delta):.2f}° sobre tolerancia)"
+        nivel = "RECHAZADO"
+    else:
+        accion = f"Mantener velocidad nominal (desviación {delta:+.2f}° dentro de tolerancia)"
+        nivel = "APROBADO"
+
+    info = {
+        "inspeccion": insp,
+        "angulo": ang,
+        "ideal": ideal,
+        "tol_min": tol_min,
+        "tol_max": tol_max,
+        "delta": delta,
+        "accion": accion,
+        "nivel": nivel,
+        "receta": rec,
+    }
+    polar = {
+        "angulo": ang,
+        "ideal": ideal,
+        "tol_min": tol_min,
+        "tol_max": tol_max,
+        "estado": insp.estado_original,
+        "id_externo": insp.id_externo,
+    }
+    return info, polar
+
+
+def _desviaciones_y_tendencia(qs):
+    """Calcula desviaciones respecto a tolerancias y serie diaria de evolución de rechazos."""
+    desv_lista = []
+    por_dia = defaultdict(lambda: [0, 0, 0.0, 0])  # total, rechazadas, suma_desv, n_desv
+    for fh, ang, est, lmin, lmax in qs.values_list(
+        "fecha_hora", "medicion_angular", "estado_original", "limite_min", "limite_max"
+    ).iterator(chunk_size=2000):
+        dia = timezone.localtime(fh).strftime("%d/%m")
+        d = por_dia[dia]
+        d[0] += 1
+        if est == "RECHAZADO":
+            d[1] += 1
+        if lmin is not None and lmax is not None:
+            centro = (float(lmin) + float(lmax)) / 2.0
+            desv = abs(float(ang) - centro)
+            desv_lista.append(desv)
+            d[2] += desv
+            d[3] += 1
+    desv_prom = round(sum(desv_lista) / len(desv_lista), 3) if desv_lista else None
+    desv_max = round(max(desv_lista), 3) if desv_lista else None
+    fuera_tol = qs.filter(estado_original="RECHAZADO").count()
+    tendencia = [
+        {
+            "dia": dia,
+            "total": v[0],
+            "rechazadas": v[1],
+            "pct_rechazo": round(100 * v[1] / v[0], 1) if v[0] else 0,
+            "desv_prom": round(v[2] / v[3], 3) if v[3] else 0,
+        }
+        for dia, v in list(por_dia.items())[-10:]
+    ]
+    return {"prom": desv_prom, "max": desv_max, "fuera_tol": fuera_tol}, tendencia
+
+
+def _sugerir_codigo_lote():
+    ahora = timezone.localtime()
+    pref = f"LOTE-{ahora.strftime('%Y%m%d-%H%M')}"
+    seq = Lote.objects.filter(codigo__startswith=f"LOTE-{ahora.strftime('%Y%m%d')}").count() + 1
+    return f"{pref}-{seq:02d}"
+
+
+def _sugerir_codigo_batch():
+    ahora = timezone.localtime()
+    rec = Receta.objects.filter(activa=True).first()
+    rtag = (rec.codigo.replace("REC-", "").replace("-", "")[:6] if rec else "SINREC")
+    seq = Batch.objects.filter(fecha_registro__date=ahora.date()).count() + 1
+    return f"B{seq:02d}-{ahora.strftime('%Y%m%d-%H%M')}-{rtag}"
+
+
 @role_required(*TODOS)
-def dashboard(request):  # CU07 + CU07a
-    qs = Inspeccion.objects.all()
+def dashboard(request):  # CU07 + CU07a + v4.0.0 Visualización Dual y Comparativos
+    g = request.GET
+    qs = Inspeccion.objects.select_related("batch__lote", "batch__receta")
+    periodo = g.get("periodo", "todo")
+    ahora = timezone.now()
+    if periodo == "24h":
+        qs = qs.filter(fecha_hora__gte=ahora - timedelta(days=1))
+    elif periodo == "7d":
+        qs = qs.filter(fecha_hora__gte=ahora - timedelta(days=7))
+    elif periodo == "30d":
+        qs = qs.filter(fecha_hora__gte=ahora - timedelta(days=30))
+    else:
+        periodo = "todo"
+
+    receta_f = g.get("receta", "")
+    if receta_f:
+        qs = qs.filter(batch__receta__codigo=receta_f)
+
     total = qs.count()
     aprob = qs.filter(estado_original="APROBADO").count()
     rech = qs.filter(estado_original="RECHAZADO").count()
     sin = qs.filter(estado_original="SIN_RECETA").count()
+
     por_turno = defaultdict(lambda: [0, 0])
     for fh, est in qs.values_list("fecha_hora", "estado_original").iterator(chunk_size=2000):
         t = por_turno[turno_de(fh)]
         t[0] += 1
         t[1] += est == "RECHAZADO"
-    por_receta = (qs.values("batch__receta__codigo")
-                  .annotate(n=Count("id"), r=Count("id", filter=Q(estado_original="RECHAZADO"))).order_by("batch__receta__codigo"))
-    ctx = dict(total=total, aprobadas=aprob, rechazadas=rech, sin_receta=sin,
-               pct_rechazo=round(100 * rech / total, 1) if total else 0,
-               alarmas_abiertas=Alarma.objects.filter(estado="ABIERTA").count(),
-               por_turno=[(k, v[0], v[1]) for k, v in sorted(por_turno.items())],
-               por_receta=[(x["batch__receta__codigo"] or "— sin receta —", x["n"], x["r"]) for x in por_receta],
-               recientes=qs.select_related("batch__lote", "batch__receta")[:6],
-               chart_estados={"aprobadas": aprob, "rechazadas": rech, "sin_receta": sin},
-               chart_angulo=_serie_angular(qs, 25))
+
+    por_receta = (
+        qs.values("batch__receta__codigo", "batch__receta__espesor_mm", "batch__receta__tipo_acero")
+        .annotate(n=Count("id"), r=Count("id", filter=Q(estado_original="RECHAZADO")))
+        .order_by("batch__receta__codigo")
+    )
+    por_lote = (
+        qs.values("batch__lote__codigo")
+        .annotate(n=Count("id"), r=Count("id", filter=Q(estado_original="RECHAZADO")))
+        .order_by("-n")[:6]
+    )
+    por_batch = (
+        qs.values("batch__codigo", "batch__receta__codigo")
+        .annotate(n=Count("id"), r=Count("id", filter=Q(estado_original="RECHAZADO")))
+        .order_by("-n")[:6]
+    )
+
+    desv_stats, chart_tendencia = _desviaciones_y_tendencia(qs)
+    ultima = qs.order_by("-fecha_hora", "-id").first()
+    visor_info, chart_polar = _datos_visor_dual(ultima)
+
+    ctx = dict(
+        periodo=periodo,
+        receta_f=receta_f,
+        recetas_filtro=Receta.objects.all(),
+        total=total,
+        aprobadas=aprob,
+        rechazadas=rech,
+        sin_receta=sin,
+        pct_rechazo=round(100 * rech / total, 1) if total else 0,
+        alarmas_abiertas=Alarma.objects.filter(estado="ABIERTA").count(),
+        desv_stats=desv_stats,
+        visor=visor_info,
+        chart_polar=chart_polar,
+        por_turno=[(k, v[0], v[1]) for k, v in sorted(por_turno.items())],
+        por_turno_det=[(k, v[0], v[1], round(100 * v[1] / v[0], 1) if v[0] else 0) for k, v in sorted(por_turno.items())],
+        por_receta=[(x["batch__receta__codigo"] or "— sin receta —", x["n"], x["r"]) for x in por_receta],
+        por_receta_det=[
+            (
+                x["batch__receta__codigo"] or "— sin receta —",
+                x["n"],
+                x["r"],
+                round(100 * x["r"] / x["n"], 1) if x["n"] else 0,
+                x["batch__receta__espesor_mm"],
+                x["batch__receta__tipo_acero"],
+            )
+            for x in por_receta
+        ],
+        por_lote=[(x["batch__lote__codigo"], x["n"], x["r"], round(100 * x["r"] / x["n"], 1) if x["n"] else 0) for x in por_lote],
+        por_batch=[(x["batch__codigo"], x["batch__receta__codigo"] or "—", x["n"], x["r"], round(100 * x["r"] / x["n"], 1) if x["n"] else 0) for x in por_batch],
+        recientes=qs[:6],
+        chart_estados={"aprobadas": aprob, "rechazadas": rech, "sin_receta": sin},
+        chart_angulo=_serie_angular(qs, 25),
+        chart_tendencia=chart_tendencia,
+    )
     return render(request, "trazabilidad/dashboard.html", ctx)
 
 
@@ -88,6 +306,8 @@ def informe_gestion(request):
         qs = qs.filter(batch__receta__codigo=g["receta"])
     if g.get("lote"):
         qs = qs.filter(batch__lote__codigo__icontains=g["lote"])
+    if g.get("operador"):
+        qs = qs.filter(operador__icontains=g["operador"])
 
     total = qs.count()
     aprob = qs.filter(estado_original="APROBADO").count()
@@ -102,6 +322,7 @@ def informe_gestion(request):
         minimo=Min("medicion_angular"),
         maximo=Max("medicion_angular"),
     )
+    desv_stats, chart_tendencia = _desviaciones_y_tendencia(qs)
 
     turnos_map = defaultdict(lambda: [0, 0, 0, 0])  # total, aprob, rech, sin
     for fh, est in qs.values_list("fecha_hora", "estado_original").iterator(chunk_size=2000):
@@ -122,8 +343,10 @@ def informe_gestion(request):
     ]
 
     recetas_agg = (
-        qs.values("batch__receta__codigo", "batch__receta__nombre",
-                  "batch__receta__tol_angular_min", "batch__receta__tol_angular_max")
+        qs.values(
+            "batch__receta__codigo", "batch__receta__nombre", "batch__receta__espesor_mm",
+            "batch__receta__tipo_acero", "batch__receta__tol_angular_min", "batch__receta__tol_angular_max",
+        )
         .annotate(
             total=Count("id"),
             aprobadas=Count("id", filter=Q(estado_original="APROBADO")),
@@ -135,6 +358,8 @@ def informe_gestion(request):
         {
             "codigo": x["batch__receta__codigo"] or "— sin receta —",
             "nombre": x["batch__receta__nombre"] or "Batch sin receta asignada",
+            "espesor": x["batch__receta__espesor_mm"],
+            "acero": x["batch__receta__tipo_acero"] or "—",
             "tol_min": x["batch__receta__tol_angular_min"],
             "tol_max": x["batch__receta__tol_angular_max"],
             "total": x["total"],
@@ -169,6 +394,29 @@ def informe_gestion(request):
         for x in lotes_agg
     ]
 
+    batches_agg = (
+        qs.values("batch__codigo", "batch__lote__codigo", "batch__receta__codigo", "batch__estado")
+        .annotate(
+            total=Count("id"),
+            aprobadas=Count("id", filter=Q(estado_original="APROBADO")),
+            rechazadas=Count("id", filter=Q(estado_original="RECHAZADO")),
+        )
+        .order_by("-total", "batch__codigo")[:15]
+    )
+    por_batch = [
+        {
+            "codigo": x["batch__codigo"],
+            "lote": x["batch__lote__codigo"],
+            "receta": x["batch__receta__codigo"] or "— sin receta —",
+            "estado": x["batch__estado"],
+            "total": x["total"],
+            "aprobadas": x["aprobadas"],
+            "rechazadas": x["rechazadas"],
+            "pct_rechazo": round(100 * x["rechazadas"] / x["total"], 1) if x["total"] else 0,
+        }
+        for x in batches_agg
+    ]
+
     alarmas_qs = Alarma.objects.filter(inspeccion__in=qs).select_related("inspeccion__batch", "usuario_rec")
     alarmas_total = alarmas_qs.count()
     alarmas_abiertas = alarmas_qs.filter(estado="ABIERTA").count()
@@ -178,6 +426,7 @@ def informe_gestion(request):
         .select_related("inspeccion__batch__lote", "usuario")
         .order_by("-fecha_hora")[:12]
     )
+    detalle_operadores = qs.order_by("-fecha_hora", "-id")[:20]
 
     q = g.copy()
     q.pop("page", None)
@@ -196,9 +445,12 @@ def informe_gestion(request):
         pct_rechazo=pct_rech,
         pct_sin_receta=pct_sin,
         stats_ang=stats_ang,
+        desv_stats=desv_stats,
         por_turno=por_turno,
         por_receta=por_receta,
         por_lote=por_lote,
+        por_batch=por_batch,
+        detalle_operadores=detalle_operadores,
         alarmas_total=alarmas_total,
         alarmas_abiertas=alarmas_abiertas,
         alarmas_reconocidas=alarmas_reconocidas,
@@ -207,6 +459,7 @@ def informe_gestion(request):
         chart_estados={"aprobadas": aprob, "rechazadas": rech, "sin_receta": sin},
         chart_angulo=_serie_angular(qs, 40),
         chart_turnos=[{"turno": x["turno"], "total": x["total"], "rechazadas": x["rechazadas"]} for x in por_turno],
+        chart_tendencia=chart_tendencia,
     )
     return render(request, "trazabilidad/informe_gestion.html", ctx)
 
@@ -218,8 +471,7 @@ def _inicio_dia(texto):
 
 
 def _rango_fechas(qs, g, campo):
-    """Filtra por día local con un rango [desde, hasta+1d) en vez de __date: no depende de las tablas
-    de zonas horarias de MariaDB (CONVERT_TZ devuelve NULL si no están cargadas) y aprovecha el índice."""
+    """Filtra por día local con un rango [desde, hasta+1d) en vez de __date."""
     if g.get("desde"):
         qs = qs.filter(**{f"{campo}__gte": _inicio_dia(g["desde"])})
     if g.get("hasta"):
@@ -236,6 +488,8 @@ def _filtrar(request):
         qs = qs.filter(batch__lote__codigo__icontains=g["lote"])
     if g.get("batch"):
         qs = qs.filter(batch__codigo__icontains=g["batch"])
+    if g.get("operador"):
+        qs = qs.filter(operador__icontains=g["operador"])
     if g.get("estado") in ("APROBADO", "RECHAZADO", "SIN_RECETA"):
         qs = qs.filter(estado_original=g["estado"])
     return qs
@@ -245,10 +499,11 @@ def _filtrar(request):
 def historial(request):  # CU06
     try:
         pagina = Paginator(_filtrar(request), 20).get_page(request.GET.get("page"))
-    except (ValueError, Exception):
+    except (ValueError, DatabaseError):
         messages.error(request, "Filtros inválidos.")
         pagina = Paginator(Inspeccion.objects.none(), 20).get_page(1)
-    q = request.GET.copy(); q.pop("page", None)
+    q = request.GET.copy()
+    q.pop("page", None)
     return render(request, "trazabilidad/historial.html", dict(
         pagina=pagina, recetas=Receta.objects.all(), g=request.GET, qs=q.urlencode()))
 
@@ -271,11 +526,18 @@ def exportar_csv(request):  # CU13
     resp = HttpResponse(content_type="text/csv; charset=utf-8")
     resp["Content-Disposition"] = 'attachment; filename="historial.csv"'
     w = csv.writer(resp)
-    w.writerow(["id_externo", "fecha_hora", "lote", "batch", "receta", "medicion_angular", "estado_original"])
+    w.writerow(["id_externo", "fecha_hora", "lote", "batch", "receta", "operador", "medicion_angular", "estado_original"])
     for i in filas:
-        w.writerow([_celda(x) for x in (i.id_externo, timezone.localtime(i.fecha_hora).isoformat(), i.batch.lote.codigo,
-                                         i.batch.codigo, i.batch.receta.codigo if i.batch.receta else "",
-                                         i.medicion_angular, i.estado_original)])
+        w.writerow([_celda(x) for x in (
+            i.id_externo,
+            timezone.localtime(i.fecha_hora).isoformat(),
+            i.batch.lote.codigo,
+            i.batch.codigo,
+            i.batch.receta.codigo if i.batch.receta else "",
+            i.operador or "Sin asignar",
+            i.medicion_angular,
+            i.estado_original,
+        )])
     registrar(request, "EXPORTAR_CSV", "EXITO", "Inspeccion", f"{len(filas)} filas")
     return resp
 
@@ -287,7 +549,6 @@ def detalle(request, pk):  # CU10 + CU08
     if request.method == "POST":
         if role_of(request.user) == ADMIN:  # segregación de funciones
             registrar(request, "ACCESO_DENEGADO", "FALLO", "Observacion", pk)
-            from django.core.exceptions import PermissionDenied
             raise PermissionDenied
         form = ObservacionForm(request.POST)
         if form.is_valid():
@@ -299,6 +560,7 @@ def detalle(request, pk):  # CU10 + CU08
     payload = None
     payload_error = False
     if mostrar_payload:
+        reconciliar_pendientes(limite=5)
         try:
             payload = mongo.obtener(insp.id_externo)
         except Exception:
@@ -321,7 +583,9 @@ def alarmas(request):  # CU11
     qs = Alarma.objects.select_related("inspeccion__batch__receta", "usuario_rec")
     if estado in ("ABIERTA", "RECONOCIDA"):
         qs = qs.filter(estado=estado)
-    return render(request, "trazabilidad/alarmas.html", dict(alarmas=qs[:100], estado=estado))
+    alertas_seg = AlertaSeguridad.objects.filter(estado="ABIERTA")[:10] if role_of(request.user) == SUPERVISOR else []
+    return render(request, "trazabilidad/alarmas.html", dict(
+        alarmas=qs[:100], estado=estado, alertas_seg=alertas_seg))
 
 
 @role_required(OPERADOR, SUPERVISOR)
@@ -338,6 +602,73 @@ def reconocer(request, pk):
     return redirect("alarmas")
 
 
+# ---------------- Seguridad en Tiempo Real y Habilitación Rápida (Supervisor + Admin) ----------------
+@role_required(SUPERVISOR, ADMIN)
+def alertas_seguridad(request):
+    """Panel de alertas de seguridad en tiempo real y desbloqueo/habilitación rápida de operadores."""
+    estado = request.GET.get("estado", "ABIERTA")
+    qs = AlertaSeguridad.objects.select_related("resuelta_por")
+    if estado in ("ABIERTA", "RESUELTA"):
+        qs = qs.filter(estado=estado)
+
+    intentos_axes = list(AccessAttempt.objects.order_by("-attempt_time")[:30])
+    operadores = [
+        u for u in User.objects.order_by("username") if role_of(u) == OPERADOR
+    ]
+    return render(request, "trazabilidad/alertas_seguridad.html", dict(
+        alertas=qs[:80],
+        estado=estado,
+        intentos_axes=intentos_axes,
+        operadores=operadores,
+    ))
+
+
+@role_required(SUPERVISOR, ADMIN)
+@require_POST
+def desbloquear_usuario(request, username):
+    """Desbloquea de inmediato a un usuario bloqueado en django-axes y cierra sus alertas de seguridad."""
+    uname = username.strip()[:150]
+    target = User.objects.filter(username=uname).first()
+    if role_of(request.user) == SUPERVISOR and target is not None and role_of(target) != OPERADOR:
+        registrar(request, "DESBLOQUEO_DENEGADO", "FALLO", "Usuario", uname)
+        raise PermissionDenied
+
+    axes_reset(username=uname)
+    ahora = timezone.now()
+    AlertaSeguridad.objects.filter(username=uname, estado="ABIERTA").update(
+        estado="RESUELTA",
+        resuelta_por=request.user,
+        fecha_resolucion=ahora,
+        motivo_resolucion=f"Desbloqueo inmediato por {role_of(request.user)}",
+    )
+    registrar(request, "USUARIO_DESBLOQUEADO", "EXITO", "Usuario", uname)
+    messages.success(request, f"Acceso desbloqueado inmediatamente para '{uname}'.")
+    return redirect("alertas_seguridad")
+
+
+@role_required(SUPERVISOR, ADMIN)
+@require_POST
+def habilitar_operador(request, pk):
+    """Habilitación rápida de cuenta de Operador por el Supervisor o Administrador."""
+    u = get_object_or_404(User, pk=pk)
+    if role_of(request.user) == SUPERVISOR and role_of(u) != OPERADOR:
+        registrar(request, "HABILITACION_DENEGADA", "FALLO", "Usuario", u.username)
+        raise PermissionDenied
+    u.is_active = True
+    u.save(update_fields=["is_active"])
+    axes_reset(username=u.username)
+    AlertaSeguridad.objects.filter(username=u.username, estado="ABIERTA").update(
+        estado="RESUELTA",
+        resuelta_por=request.user,
+        fecha_resolucion=timezone.now(),
+        motivo_resolucion=f"Operador habilitado por {role_of(request.user)}",
+    )
+    registrar(request, "OPERADOR_HABILITADO", "EXITO", "Usuario", u.username)
+    messages.success(request, f"Operador '{u.username}' habilitado y sin bloqueos activos.")
+    return redirect("alertas_seguridad")
+
+
+# ---------------- Rendimiento y Revisión de Lotes ----------------
 @role_required(SUPERVISOR, ADMIN)
 def rendimiento(request):
     """Panel de rendimiento operativo por turno y por operador/supervisor (diario, semanal, mensual)."""
@@ -353,7 +684,6 @@ def rendimiento(request):
     ahora = timezone.now()
     desde = ahora - delta
 
-    # Resumen comparativo de los 3 horizontes (diario, semanal, mensual)
     resumen_horizontes = []
     for clave, (etiq, dlt) in periodos.items():
         q_h = Inspeccion.objects.filter(fecha_hora__gte=ahora - dlt)
@@ -369,10 +699,11 @@ def rendimiento(request):
             "efectividad": round(100 * apr_h / tot_h, 1) if tot_h else 0,
         })
 
-    # Efectividad por turno en el período seleccionado
     turnos_orden = ["T1 (06–14)", "T2 (14–22)", "T3 (22–06)"]
-    t_stats = {t: {"total": 0, "aprobadas": 0, "rechazadas": 0, "sin_receta": 0, "alarmas": 0, "alarmas_rec": 0}
-               for t in turnos_orden}
+    t_stats = {
+        t: {"total": 0, "aprobadas": 0, "rechazadas": 0, "sin_receta": 0, "alarmas": 0, "alarmas_rec": 0}
+        for t in turnos_orden
+    }
     qs_insp = Inspeccion.objects.filter(fecha_hora__gte=desde)
     for fh, est in qs_insp.values_list("fecha_hora", "estado_original").iterator(chunk_size=2000):
         t = t_stats[turno_de(fh)]
@@ -403,7 +734,6 @@ def rendimiento(request):
             "pct_rechazo": pr,
         })
 
-    # Comparativa por Operador y Supervisor en sus turnos (gestiones reales en el período)
     personal = []
     usuarios_op_sup = [
         (u, role_of(u)) for u in User.objects.filter(is_active=True).order_by("username")
@@ -515,6 +845,82 @@ def lote_decidir(request, pk):
 
 # ---------------- Administración ----------------
 @role_required(ADMIN)
+def estados_operacionales(request):
+    """Modificación de estados operacionales autorizados por el Admin con motivo obligatorio y auditoría inmutable."""
+    if request.method == "POST":
+        form = CambioEstadoOperacionalForm(request.POST)
+        if form.is_valid():
+            ent = form.cleaned_data["entidad"]
+            rid = form.cleaned_data["registro_id"]
+            nuevo = form.cleaned_data["estado_nuevo"]
+            motivo = form.cleaned_data["motivo"]
+
+            if ent == "LOTE" and nuevo in ("ACTIVO", "CERRADO"):
+                obj = get_object_or_404(Lote, pk=rid)
+                anterior = obj.estado
+                if anterior != nuevo:
+                    obj.estado = nuevo
+                    obj.save(update_fields=["estado"])
+                    CambioEstadoOperacional.objects.create(
+                        entidad="LOTE", codigo_entidad=obj.codigo,
+                        estado_anterior=anterior, estado_nuevo=nuevo, motivo=motivo, usuario=request.user,
+                    )
+                    registrar(request, "ESTADO_OPERACIONAL_MODIFICADO", "EXITO", "Lote", f"{obj.codigo}:{anterior}->{nuevo}")
+                    messages.success(request, f"Lote {obj.codigo} cambiado de {anterior} a {nuevo} (auditado).")
+                else:
+                    messages.info(request, f"El lote {obj.codigo} ya se encuentra en estado {nuevo}.")
+            elif ent == "BATCH" and nuevo in ("EN_PROCESO", "FIN"):
+                obj = get_object_or_404(Batch, pk=rid)
+                anterior = obj.estado
+                if anterior != nuevo:
+                    obj.estado = nuevo
+                    obj.save(update_fields=["estado"])
+                    CambioEstadoOperacional.objects.create(
+                        entidad="BATCH", codigo_entidad=obj.codigo,
+                        estado_anterior=anterior, estado_nuevo=nuevo, motivo=motivo, usuario=request.user,
+                    )
+                    registrar(request, "ESTADO_OPERACIONAL_MODIFICADO", "EXITO", "Batch", f"{obj.codigo}:{anterior}->{nuevo}")
+                    messages.success(request, f"Batch {obj.codigo} cambiado de {anterior} a {nuevo} (auditado).")
+                else:
+                    messages.info(request, f"El batch {obj.codigo} ya se encuentra en estado {nuevo}.")
+            elif ent == "ALARMA" and nuevo in ("ABIERTA", "RECONOCIDA"):
+                obj = get_object_or_404(Alarma, pk=rid)
+                anterior = obj.estado
+                if anterior != nuevo:
+                    obj.estado = nuevo
+                    if nuevo == "RECONOCIDA":
+                        obj.usuario_rec = request.user
+                        obj.fecha_rec = timezone.now()
+                    else:
+                        obj.usuario_rec = None
+                        obj.fecha_rec = None
+                    obj.save(update_fields=["estado", "usuario_rec", "fecha_rec"])
+                    CambioEstadoOperacional.objects.create(
+                        entidad="ALARMA", codigo_entidad=f"ALARMA-{obj.pk}",
+                        estado_anterior=anterior, estado_nuevo=nuevo, motivo=motivo, usuario=request.user,
+                    )
+                    registrar(request, "ESTADO_OPERACIONAL_MODIFICADO", "EXITO", "Alarma", f"{obj.pk}:{anterior}->{nuevo}")
+                    messages.success(request, f"Alarma #{obj.pk} cambiada de {anterior} a {nuevo} (auditado).")
+                else:
+                    messages.info(request, f"La alarma #{obj.pk} ya está en estado {nuevo}.")
+            else:
+                registrar(request, "ESTADO_OPERACIONAL_MODIFICADO", "FALLO", ent, str(rid))
+                messages.error(request, "Estado operacional no autorizado para esa entidad.")
+            return redirect("estados_operacionales")
+        for errs in form.errors.values():
+            for e in errs:
+                messages.error(request, e)
+        registrar(request, "ESTADO_OPERACIONAL_MODIFICADO", "FALLO", "EstadoOperacional", "motivo_invalido")
+
+    return render(request, "trazabilidad/estados_operacionales.html", dict(
+        lotes=Lote.objects.order_by("-fecha_registro"),
+        batches=Batch.objects.select_related("lote", "receta").order_by("-fecha_registro"),
+        alarmas=Alarma.objects.select_related("inspeccion__batch").order_by("-fecha_hora")[:30],
+        historial_cambios=CambioEstadoOperacional.objects.select_related("usuario")[:50],
+    ))
+
+
+@role_required(ADMIN)
 def usuarios(request):  # CU02
     form = UsuarioForm(request.POST or None)
     if request.method == "POST" and form.is_valid():
@@ -600,8 +1006,11 @@ def usuario_reset(request, pk):
     else:
         f = PasswordResetForm({"email": u.email})
         f.is_valid()
-        f.save(request=request, email_template_name="trazabilidad/email/password_reset.txt",
-               subject_template_name="trazabilidad/email/password_reset_asunto.txt")
+        f.save(
+            request=request,
+            email_template_name="trazabilidad/email/password_reset.txt",
+            subject_template_name="trazabilidad/email/password_reset_asunto.txt",
+        )
         messages.success(request, f"Enlace de restablecimiento enviado a {u.email}.")
         registrar(request, "PASSWORD_RESET_ADMIN", "EXITO", "Usuario", u.pk)
     return redirect("usuarios")
@@ -611,23 +1020,27 @@ def _render_lotes(request, fl, fb, editando_lote=None, editando_batch=None):
     return render(request, "trazabilidad/lotes.html", dict(
         lotes=Lote.objects.prefetch_related("batches__receta").order_by("-fecha_registro"),
         batches=Batch.objects.select_related("lote", "receta").order_by("-fecha_registro"),
-        fl=fl, fb=fb, editando_lote=editando_lote, editando_batch=editando_batch))
+        fl=fl, fb=fb, editando_lote=editando_lote, editando_batch=editando_batch,
+        sugerencia_lote=_sugerir_codigo_lote(), sugerencia_batch=_sugerir_codigo_batch()))
 
 
 @role_required(ADMIN)
 def lotes(request):  # CU03
-    fl, fb = LoteForm(prefix="l"), BatchForm(prefix="b")
+    fl = LoteForm(prefix="l", initial={"codigo": _sugerir_codigo_lote()})
+    fb = BatchForm(prefix="b", initial={"codigo": _sugerir_codigo_batch()})
     if request.method == "POST":
         if "guardar_lote" in request.POST:
             fl = LoteForm(request.POST, prefix="l")
             if fl.is_valid():
-                o = fl.save(); registrar(request, "LOTE_CREADO", "EXITO", "Lote", o.pk)
+                o = fl.save()
+                registrar(request, "LOTE_CREADO", "EXITO", "Lote", o.pk)
                 messages.success(request, f"Lote {o.codigo} creado.")
                 return redirect("lotes")
         else:
             fb = BatchForm(request.POST, prefix="b")
             if fb.is_valid():
-                o = fb.save(); registrar(request, "BATCH_CREADO", "EXITO", "Batch", o.pk)
+                o = fb.save()
+                registrar(request, "BATCH_CREADO", "EXITO", "Batch", o.pk)
                 messages.success(request, f"Batch {o.codigo} creado.")
                 return redirect("lotes")
     return _render_lotes(request, fl, fb)
@@ -636,13 +1049,20 @@ def lotes(request):  # CU03
 @role_required(ADMIN)
 def lote_editar(request, pk):  # CU03 (Actualizar lote)
     inst = get_object_or_404(Lote, pk=pk)
+    estado_anterior = inst.estado
     fl = LoteForm(request.POST or None, prefix="l", instance=inst)
     if request.method == "POST" and fl.is_valid():
         o = fl.save()
+        if o.estado != estado_anterior:
+            motivo = (fl.cleaned_data.get("motivo_cambio") or "").strip() or "Actualización administrativa de estado"
+            CambioEstadoOperacional.objects.create(
+                entidad="LOTE", codigo_entidad=o.codigo,
+                estado_anterior=estado_anterior, estado_nuevo=o.estado, motivo=motivo, usuario=request.user,
+            )
         registrar(request, "LOTE_ACTUALIZADO", "EXITO", "Lote", o.pk)
         messages.success(request, f"Lote {o.codigo} actualizado.")
         return redirect("lotes")
-    return _render_lotes(request, fl, BatchForm(prefix="b"), editando_lote=inst)
+    return _render_lotes(request, fl, BatchForm(prefix="b", initial={"codigo": _sugerir_codigo_batch()}), editando_lote=inst)
 
 
 @role_required(ADMIN)
@@ -663,13 +1083,20 @@ def lote_eliminar(request, pk):  # CU03 (Eliminar lote respetando ON DELETE REST
 @role_required(ADMIN)
 def batch_editar(request, pk):  # CU03 (Actualizar batch)
     inst = get_object_or_404(Batch, pk=pk)
+    estado_anterior = inst.estado
     fb = BatchForm(request.POST or None, prefix="b", instance=inst)
     if request.method == "POST" and fb.is_valid():
         o = fb.save()
+        if o.estado != estado_anterior:
+            motivo = (fb.cleaned_data.get("motivo_cambio") or "").strip() or "Actualización administrativa de estado"
+            CambioEstadoOperacional.objects.create(
+                entidad="BATCH", codigo_entidad=o.codigo,
+                estado_anterior=estado_anterior, estado_nuevo=o.estado, motivo=motivo, usuario=request.user,
+            )
         registrar(request, "BATCH_ACTUALIZADO", "EXITO", "Batch", o.pk)
         messages.success(request, f"Batch {o.codigo} actualizado.")
         return redirect("lotes")
-    return _render_lotes(request, LoteForm(prefix="l"), fb, editando_batch=inst)
+    return _render_lotes(request, LoteForm(prefix="l", initial={"codigo": _sugerir_codigo_lote()}), fb, editando_batch=inst)
 
 
 @role_required(ADMIN)
@@ -723,18 +1150,26 @@ def auditoria(request):  # CU12
     except ValueError:
         messages.error(request, "Fechas inválidas: usa el formato AAAA-MM-DD.")
         qs = qs.none()
-    if g.get("accion"): qs = qs.filter(accion__icontains=g["accion"])
-    if g.get("resultado") in ("EXITO", "FALLO"): qs = qs.filter(resultado=g["resultado"])
-    if g.get("usuario"): qs = qs.filter(usuario__username__icontains=g["usuario"])
-    q = g.copy(); q.pop("page", None)
+    if g.get("accion"):
+        qs = qs.filter(accion__icontains=g["accion"])
+    if g.get("resultado") in ("EXITO", "FALLO"):
+        qs = qs.filter(resultado=g["resultado"])
+    if g.get("usuario"):
+        qs = qs.filter(usuario__username__icontains=g["usuario"])
+    q = g.copy()
+    q.pop("page", None)
     return render(request, "trazabilidad/auditoria.html", dict(
-        pagina=Paginator(qs, 30).get_page(g.get("page")), g=g, qs=q.urlencode()))
+        pagina=Paginator(qs, 30).get_page(g.get("page")),
+        g=g,
+        qs=q.urlencode(),
+        cambios_estado=CambioEstadoOperacional.objects.select_related("usuario")[:15],
+        pendientes_outbox=ColaReconciliacionMongo.objects.filter(sincronizado=False).count(),
+    ))
 
 
 def healthz(request):
     """Sonda de salud para balanceador/Docker: no requiere sesión ni expone detalles internos."""
     from django.db import connection
-    from django.http import JsonResponse
     ok = {"mariadb": True, "mongodb": True}
     try:
         with connection.cursor() as c:

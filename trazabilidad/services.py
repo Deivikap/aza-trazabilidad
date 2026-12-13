@@ -1,15 +1,15 @@
-"""CU04 – Recepción de resultados: validación, idempotencia, persistencia dual y alarmas."""
-from datetime import datetime
+"""CU04 – Recepción de resultados: validación, idempotencia, persistencia dual, Outbox y alarmas."""
+import json
 from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
-from django.db import IntegrityError, transaction
-from django.utils.dateparse import parse_datetime
+from django.db import DatabaseError, IntegrityError, transaction
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 from . import mongo
 from .audit import registrar
-from .models import Alarma, Batch, Inspeccion
+from .models import Alarma, Batch, ColaReconciliacionMongo, Inspeccion
 
 ESTADOS = {"APROBADO", "RECHAZADO", "SIN_RECETA"}
 REQUERIDOS = ("id_externo", "lote_codigo", "batch_codigo", "fecha_hora", "medicion_angular", "estado_original")
@@ -51,22 +51,66 @@ def _alarmas(insp):
     if insp.batch.receta_id is None or insp.estado_original == "SIN_RECETA":
         creadas.append(Alarma.objects.create(inspeccion=insp, tipo="SIN_RECETA"))
     n = settings.ALARMA_RECHAZOS_SEGUIDOS
-    ultimas = list(Inspeccion.objects.filter(batch=insp.batch).order_by("-fecha_hora", "-id")
-                   .values_list("estado_original", flat=True)[:n])
+    ultimas = list(
+        Inspeccion.objects.filter(batch=insp.batch)
+        .order_by("-fecha_hora", "-id")
+        .values_list("estado_original", flat=True)[:n]
+    )
     if len(ultimas) == n and all(e == "RECHAZADO" for e in ultimas):
         if not Alarma.objects.filter(inspeccion__batch=insp.batch, tipo="RECHAZOS_SEGUIDOS", estado="ABIERTA").exists():
             creadas.append(Alarma.objects.create(inspeccion=insp, tipo="RECHAZOS_SEGUIDOS"))
     return creadas
 
 
+def encolar_reconciliacion(id_externo, payload, error=""):
+    """Guarda el JSON original completo en la tabla Outbox cuando MongoDB no responde."""
+    raw = json.dumps(payload, ensure_ascii=False, default=str)
+    ColaReconciliacionMongo.objects.update_or_create(
+        id_externo=id_externo,
+        defaults={
+            "payload_json": raw,
+            "sincronizado": False,
+            "ultimo_error": str(error)[:250],
+        },
+    )
+
+
+def reconciliar_pendientes(limite=20):
+    """Drena automáticamente la cola Outbox hacia MongoDB preservando el payload JSON íntegro."""
+    sincronizados = 0
+    try:
+        pendientes = list(ColaReconciliacionMongo.objects.filter(sincronizado=False)[:limite])
+    except DatabaseError:
+        return 0
+    for item in pendientes:
+        try:
+            doc = json.loads(item.payload_json)
+            mongo.upsert_payload(item.id_externo, doc)
+            item.sincronizado = True
+            item.intentos += 1
+            item.sincronizado_en = timezone.now()
+            item.ultimo_error = ""
+            item.save(update_fields=["sincronizado", "intentos", "sincronizado_en", "ultimo_error"])
+            sincronizados += 1
+        except Exception as exc:
+            item.intentos += 1
+            item.ultimo_error = str(exc)[:250]
+            item.save(update_fields=["intentos", "ultimo_error"])
+            break  # Si Mongo sigue caído, evitar insistir en bucle dentro de la misma petición
+    if sincronizados:
+        registrar(None, "RECONCILIACION_AUTOMATICA", "EXITO", "Inspeccion", f"reparados={sincronizados}", origen="SISTEMA")
+    return sincronizados
+
+
 def procesar(payload, request=None):
-    """Devuelve (http_status, cuerpo). MariaDB es la fuente de verdad de la idempotencia."""
+    """Devuelve (http_status, cuerpo). La BD relacional es la fuente de verdad de la idempotencia."""
     idx = payload.get("id_externo", "") if isinstance(payload, dict) else ""
     try:
         ang, fh = validar(payload)
         try:
             batch = Batch.objects.select_related("lote", "receta").get(
-                codigo=payload["batch_codigo"], lote__codigo=payload["lote_codigo"])
+                codigo=payload["batch_codigo"], lote__codigo=payload["lote_codigo"]
+            )
         except Batch.DoesNotExist:
             raise Rechazo(422, "Lote/batch inexistente o no coherente.")
         rc = payload.get("receta_codigo")
@@ -77,26 +121,36 @@ def procesar(payload, request=None):
         return r.status, {"error": r.detalle}
 
     rec = batch.receta
+    operador = str(payload.get("operador") or "").strip()[:60]
     try:
         with transaction.atomic():
             insp = Inspeccion.objects.create(
-                id_externo=payload["id_externo"], batch=batch, fecha_hora=fh, medicion_angular=ang,
+                id_externo=payload["id_externo"],
+                batch=batch,
+                fecha_hora=fh,
+                medicion_angular=ang,
                 estado_original=payload["estado_original"],
-                limite_min=rec.tol_angular_min if rec else None, limite_max=rec.tol_angular_max if rec else None)
+                limite_min=rec.tol_angular_min if rec else None,
+                limite_max=rec.tol_angular_max if rec else None,
+                operador=operador,
+            )
             registrar(request, "INGESTA_OK", "EXITO", "Inspeccion", insp.pk, origen="API")
     except IntegrityError:
         # duplicado: antes de responder 409 se completa MongoDB si faltara
         try:
             if mongo.obtener(payload["id_externo"]) is None:
                 mongo.upsert_payload(payload["id_externo"], payload)
-        except Exception:
+        except Exception as exc:
+            encolar_reconciliacion(payload["id_externo"], payload, exc)
             registrar(request, "MONGO_FALLO", "FALLO", "Inspeccion", idx, origen="API")
         registrar(request, "INGESTA_DUPLICADA", "FALLO", "Inspeccion", idx, origen="API")
         return 409, {"error": "id_externo duplicado."}
 
-    try:  # tras confirmar MariaDB
+    try:  # tras confirmar BD relacional
         mongo.upsert_payload(insp.id_externo, payload)
-    except Exception:
+        reconciliar_pendientes(limite=10)
+    except Exception as exc:
+        encolar_reconciliacion(insp.id_externo, payload, exc)
         registrar(request, "MONGO_FALLO", "FALLO", "Inspeccion", insp.pk, origen="API")
     alarmas = _alarmas(insp)
     for a in alarmas:

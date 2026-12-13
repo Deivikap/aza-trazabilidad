@@ -1,6 +1,7 @@
 import hmac
 
-from rest_framework.exceptions import APIException, AuthenticationFailed, Throttled
+from django.utils import timezone
+from rest_framework.exceptions import AuthenticationFailed, Throttled
 from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import APIView
@@ -41,6 +42,9 @@ class IngestaView(APIView):
         digest = ApiToken.hash(h[7:].strip())
         for t in ApiToken.objects.filter(activo=True):
             if hmac.compare_digest(t.token_hash, digest):
+                if not t.esta_vigente():
+                    raise AuthenticationFailed("Token expirado.")
+                ApiToken.objects.filter(pk=t.pk).update(ultimo_uso=timezone.now())
                 return t
         raise AuthenticationFailed("Token inválido.")
 
