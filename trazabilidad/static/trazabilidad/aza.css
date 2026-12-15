@@ -13,7 +13,7 @@ main{flex:1 0 auto}
 .brand-logo{height:28px;width:auto;display:inline-block}
 .login-logo{height:56px;width:auto;display:block}
 .report-logo{height:38px;width:auto;display:inline-block}
-.navbar-aza .nav-link{white-space:nowrap;font-size:.86rem;padding:.32rem .45rem;color:var(--aza-dark);font-weight:500}
+.navbar-aza .nav-link{white-space:nowrap;font-size:.82rem;padding:.28rem .38rem;color:var(--aza-dark);font-weight:500}
 .navbar-aza .nav-link:hover{color:var(--aza)}
 .brand{color:var(--aza);font-weight:700}
 .btn-aza{background:var(--aza);color:#fff;border-color:var(--aza)}

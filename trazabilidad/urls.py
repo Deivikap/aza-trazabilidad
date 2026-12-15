@@ -29,6 +29,7 @@ urlpatterns = [
     path("seguridad/desbloquear/<str:username>/", views.desbloquear_usuario, name="desbloquear_usuario"),
     path("seguridad/habilitar/<int:pk>/", views.habilitar_operador, name="habilitar_operador"),
     path("administracion/estados/", views.estados_operacionales, name="estados_operacionales"),
+    path("administracion/simulador/", views.simulador_web, name="simulador_web"),
     path("administracion/usuarios/", views.usuarios, name="usuarios"),
     path("administracion/seguridad/", views.config_seguridad, name="config_seguridad"),
     path("administracion/usuarios/<int:pk>/editar/", views.usuario_editar, name="usuario_editar"),

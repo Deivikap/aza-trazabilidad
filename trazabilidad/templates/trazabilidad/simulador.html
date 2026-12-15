@@ -1,0 +1,55 @@
+{% extends "trazabilidad/base.html" %}
+{% block title %}Simulador de cámara · Aceros AZA{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
+  <div>
+    <h1 class="h4 mb-0">Simulador web de cámara industrial (1.660 fps · Jetson NVIDIA)</h1>
+    <div class="small text-muted">Inyecta inspecciones realistas a través del motor de ingesta real (BD relacional + MongoDB Atlas + alarmas + Visor Dual).</div>
+  </div>
+  <div class="d-flex gap-2">
+    <a href="{% url 'dashboard' %}" class="btn btn-aza-green btn-sm">Ver Visor Dual en Dashboard</a>
+    <a href="{% url 'rendimiento' %}" class="btn btn-outline-secondary btn-sm">Ver Rendimiento</a>
+  </div>
+</div>
+
+<div class="row g-3">
+  <div class="col-lg-5">
+    <div class="card">
+      <div class="card-header">Parámetros de simulación en vivo</div>
+      <div class="card-body">
+        <form method="post">{% csrf_token %}
+          {{ form.as_p }}
+          <button class="btn btn-aza w-100">Ejecutar simulación de cámara</button>
+        </form>
+        <div class="small text-muted mt-3">
+          <b>Tip para demostración:</b> selecciona <i>Desviación sobre tolerancia</i> con cantidad <b>3</b> para disparar automáticamente una alarma <code>RECHAZOS_SEGUIDOS</code> y ver cambiar el Visor Angular Polar y la guía de velocidad en el Dashboard.
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-7">
+    <div class="card h-100">
+      <div class="card-header">Resultados generados en esta ejecución</div>
+      <div class="table-responsive">
+        <table class="table table-sm mb-0 align-middle">
+          <thead><tr><th>ID externo</th><th>Operador</th><th>Ángulo</th><th>Estado</th><th>HTTP</th><th>Alarmas</th></tr></thead>
+          <tbody>
+          {% for r in resultados %}
+            <tr>
+              <td>{% if r.pk %}<a href="{% url 'detalle' r.pk %}?payload=1">{{ r.id_externo }}</a>{% else %}{{ r.id_externo }}{% endif %}</td>
+              <td><b>{{ r.operador }}</b></td>
+              <td>{{ r.angulo }}°</td>
+              <td><span class="badge estado-{{ r.estado }}">{{ r.estado }}</span></td>
+              <td><code>{{ r.http_status }}</code></td>
+              <td class="small">{% if r.alarmas %}<span class="badge estado-RECHAZADO">{{ r.alarmas|join:", " }}</span>{% else %}—{% endif %}</td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="6" class="text-center text-muted py-4">Configura un escenario a la izquierda y pulsa <b>Ejecutar simulación de cámara</b> para generar registros reales en la nube.</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

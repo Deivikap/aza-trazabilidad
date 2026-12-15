@@ -5,6 +5,7 @@
     <div class="small text-muted">Proceso de trefilado · Cámara de alta velocidad (1.660 fps · Jetson NVIDIA)</div>
   </div>
   <div class="d-flex flex-wrap gap-2">
+    {% if es_admin %}<a class="btn btn-aza btn-sm" href="{% url 'simulador_web' %}">Simular datos (cámara)</a>{% endif %}
     {% if es_supervisor or es_admin %}
       <a class="btn btn-aza-green btn-sm" href="{% url 'informe_gestion' %}">Informe de gestión</a>
       <a class="btn btn-outline-secondary btn-sm" href="{% url 'rendimiento' %}">Rendimiento</a>

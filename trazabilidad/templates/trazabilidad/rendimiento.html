@@ -1,10 +1,10 @@
 {% extends "trazabilidad/base.html" %}
-{% block title %}Rendimiento por turno · Trazabilidad AZA{% endblock %}
+{% block title %}Rendimiento operativo · Aceros AZA{% endblock %}
 {% block content %}
 <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
   <div>
-    <h1 class="h4 mb-0">Panel de rendimiento operativo</h1>
-    <div class="small text-muted">Comparación de efectividad por turno y actividad de operadores y supervisores · <b>{{ etiqueta_periodo }}</b></div>
+    <h1 class="h4 mb-0">Panel de rendimiento operativo y comparativas</h1>
+    <div class="small text-muted">Comparación por turno, trabajador (operador/supervisor), receta y lote · <b>{{ etiqueta_periodo }}</b></div>
   </div>
   <div class="btn-group" role="group" aria-label="Seleccionar período">
     <a href="?periodo=diario" class="btn btn-sm {% if periodo == 'diario' %}btn-aza{% else %}btn-outline-secondary{% endif %}">Diario (24 h)</a>
@@ -16,7 +16,7 @@
 <div class="row g-3 mb-4">
   {% for h in resumen_horizontes %}
   <div class="col-md-4">
-    <div class="card h-100 {% if h.clave == periodo %}border-danger{% endif %}">
+    <div class="card h-100 {% if h.clave == periodo %}border-primary{% endif %}">
       <div class="card-body">
         <div class="d-flex justify-content-between align-items-center">
           <div class="small text-muted">{{ h.etiqueta }}</div>
@@ -64,7 +64,96 @@
 </div>
 {{ chart_efectividad|json_script:"rend-chart-ef" }}
 
-<h2 class="h6 text-uppercase text-muted mb-2">Comparativa de operadores y supervisores en sus turnos ({{ etiqueta_periodo }})</h2>
+<h2 class="h6 text-uppercase text-muted mb-2">1. Comparativa de efectividad entre trabajadores (operadores en línea)</h2>
+<div class="row g-3 mb-4">
+  <div class="col-lg-6">
+    <div class="card h-100">
+      <div class="card-header">Ranking visual de efectividad por operador (%)</div>
+      <div class="card-body">
+        <canvas class="chart-canvas" data-chart="operadores" data-source="rend-chart-op" role="img" aria-label="Comparativa de efectividad porcentual entre operadores"></canvas>
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-6">
+    <div class="card h-100">
+      <div class="card-header">Tabla comparativa de calidad por operador</div>
+      <div class="table-responsive">
+        <table class="table table-sm mb-0 align-middle">
+          <thead><tr><th>Operador</th><th>Insp.</th><th>Aprob.</th><th>Rech.</th><th>Efectividad</th><th>Desv. prom.</th></tr></thead>
+          <tbody>
+          {% for o in por_operador %}
+            <tr>
+              <td><b>{{ o.operador }}</b></td>
+              <td>{{ o.total }}</td>
+              <td>{{ o.aprobadas }}</td>
+              <td>{{ o.rechazadas }}</td>
+              <td><span class="badge {% if o.efectividad >= 85 %}estado-APROBADO{% elif o.efectividad >= 65 %}estado-SIN_RECETA{% else %}estado-RECHAZADO{% endif %}">{{ o.efectividad }} %</span></td>
+              <td>{% if o.desv_prom is not None %}{{ o.desv_prom }}°{% else %}—{% endif %}</td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="6" class="text-center text-muted">Sin inspecciones en el período.</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+{{ chart_operadores|json_script:"rend-chart-op" }}
+
+<h2 class="h6 text-uppercase text-muted mb-2">2. Comparativa por receta técnica y por lote ({{ etiqueta_periodo }})</h2>
+<div class="row g-3 mb-4">
+  <div class="col-lg-6">
+    <div class="card h-100">
+      <div class="card-header">Rendimiento por receta (espesor / acero)</div>
+      <div class="table-responsive">
+        <table class="table table-sm mb-0 align-middle">
+          <thead><tr><th>Receta</th><th>Esp. / Acero</th><th>Total</th><th>Rech.</th><th>Efectiv.</th><th>Desv.</th></tr></thead>
+          <tbody>
+          {% for r in por_receta_rend %}
+            <tr>
+              <td><b>{{ r.codigo }}</b></td>
+              <td class="small">{% if r.espesor %}{{ r.espesor }} mm · {{ r.acero }}{% else %}—{% endif %}</td>
+              <td>{{ r.total }}</td>
+              <td>{{ r.rechazadas }}</td>
+              <td><span class="badge {% if r.efectividad >= 85 %}estado-APROBADO{% elif r.efectividad >= 65 %}estado-SIN_RECETA{% else %}estado-RECHAZADO{% endif %}">{{ r.efectividad }} %</span></td>
+              <td class="small">{% if r.desv_prom is not None %}{{ r.desv_prom }}°{% else %}—{% endif %}</td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="6" class="text-center text-muted">Sin datos por receta.</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-6">
+    <div class="card h-100">
+      <div class="card-header">Rendimiento comparativo por lote</div>
+      <div class="table-responsive">
+        <table class="table table-sm mb-0 align-middle">
+          <thead><tr><th>Lote</th><th>Batches</th><th>Total</th><th>Efectiv.</th><th>Desv.</th><th>Veredicto</th></tr></thead>
+          <tbody>
+          {% for l in por_lote_rend %}
+            <tr>
+              <td><b>{{ l.codigo }}</b></td>
+              <td>{{ l.batches }}</td>
+              <td>{{ l.total }}</td>
+              <td><span class="badge {% if l.efectividad >= 85 %}estado-APROBADO{% elif l.efectividad >= 65 %}estado-SIN_RECETA{% else %}estado-RECHAZADO{% endif %}">{{ l.efectividad }} %</span></td>
+              <td class="small">{% if l.desv_prom is not None %}{{ l.desv_prom }}°{% else %}—{% endif %}</td>
+              <td><span class="badge estado-{{ l.decision }}">{{ l.decision }}</span></td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="6" class="text-center text-muted">Sin datos por lote.</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<h2 class="h6 text-uppercase text-muted mb-2">3. Actividad de gestión de operadores y supervisores ({{ etiqueta_periodo }})</h2>
 <div class="card">
   <div class="table-responsive">
     <table class="table table-hover mb-0 align-middle">

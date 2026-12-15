@@ -410,12 +410,14 @@
 
   function drawEfectividad(canvas) {
     var rows = readJson(canvas.dataset.source);
-    var c = setupCanvas(canvas, 210);
+    var rowCount = rows ? rows.length : 0;
+    var hPx = Math.max(190, 44 + rowCount * 52);
+    var c = setupCanvas(canvas, hPx);
     var ctx = c.ctx, w = c.w, h = c.h;
     if (!rows || !rows.length) return drawEmpty(ctx, w, h, "Sin datos en el período seleccionado");
 
-    var left = 110, right = 88, barW = Math.max(w - left - right, 80);
-    var top = 26, rowH = 56;
+    var left = 125, right = 92, barW = Math.max(w - left - right, 80);
+    var top = 24, rowH = 52;
     rows.forEach(function (r, idx) {
       var y = top + idx * rowH;
       var pct = r.efectividad || 0;
@@ -426,7 +428,7 @@
       ctx.font = "600 12px system-ui, -apple-system, sans-serif";
       ctx.textAlign = "right";
       ctx.textBaseline = "middle";
-      ctx.fillText(r.turno, left - 10, y + 14);
+      ctx.fillText(r.etiqueta || r.turno, left - 10, y + 14);
 
       ctx.fillStyle = "#f1f5f9";
       ctx.fillRect(left, y, barW, 28);
@@ -452,6 +454,7 @@
     document.querySelectorAll("canvas[data-chart='turnos']").forEach(drawTurnos);
     document.querySelectorAll("canvas[data-chart='tendencia']").forEach(drawTendencia);
     document.querySelectorAll("canvas[data-chart='efectividad']").forEach(drawEfectividad);
+    document.querySelectorAll("canvas[data-chart='operadores']").forEach(drawEfectividad);
   }
 
   document.addEventListener("DOMContentLoaded", function () {

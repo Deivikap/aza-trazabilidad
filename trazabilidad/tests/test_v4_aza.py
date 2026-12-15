@@ -280,3 +280,71 @@ def test_lotes_sugiere_codigos_semanticos(cliente_rol, datos):
     assert r.status_code == 200
     assert r.context["sugerencia_lote"].startswith("LOTE-")
     assert r.context["sugerencia_batch"].startswith("B")
+
+
+# ---- 11. Rectificación de decisión de Lote (Aprobado/Rechazado) por Admin con motivo obligatorio -----------
+def test_admin_rectifica_decision_lote_con_motivo_y_auditoria(client, cliente_rol, datos, token):
+    assert post(client, token, payload(idx="RECT-1", est="APROBADO", ang=0.2)).status_code == 201
+    lote = datos["lote"]
+    # Supervisor aprueba por error
+    cliente_rol(SUPERVISOR).post(reverse("lote_decidir", args=[lote.pk]), {"decision": "APROBADO", "comentario": "Error"})
+    lote.refresh_from_db()
+    assert lote.decision_supervisor == "APROBADO"
+
+    # Admin rectifica a RECHAZADO con motivo obligatorio
+    c_adm = cliente_rol(ADMIN)
+    r = c_adm.post(reverse("estados_operacionales"), {
+        "entidad": "LOTE_DECISION",
+        "registro_id": lote.pk,
+        "estado_nuevo": "RECHAZADO",
+        "motivo": "Rectificación por error humano en revisión de turno",
+    })
+    assert r.status_code == 302
+    lote.refresh_from_db()
+    assert lote.decision_supervisor == "RECHAZADO"
+    assert "[Rectificado por Admin]" in lote.comentario_decision
+    assert CambioEstadoOperacional.objects.filter(
+        entidad="LOTE", codigo_entidad=lote.codigo, estado_anterior="DEC:APROBADO", estado_nuevo="DEC:RECHAZADO"
+    ).exists()
+    assert EventoAuditoria.objects.filter(accion="LOTE_DECISION_RECTIFICADA", resultado="EXITO").exists()
+    # Inspección individual sigue inmutable (RF-10)
+    assert Inspeccion.objects.get(id_externo="RECT-1").estado_original == "APROBADO"
+
+
+# ---- 12. Comparativas ampliadas en Rendimiento (operadores, recetas, lotes) --------------------------------
+def test_rendimiento_comparativas_operadores_recetas_y_lotes(client, cliente_rol, datos, token):
+    ahora_iso = timezone.now().isoformat()
+    assert post(client, token, {**payload(idx="CMP-1", est="APROBADO", ang=0.2), "fecha_hora": ahora_iso, "operador": "c.rojas"}).status_code == 201
+    assert post(client, token, {**payload(idx="CMP-2", est="RECHAZADO", ang=2.8), "fecha_hora": ahora_iso, "operador": "m.silva"}).status_code == 201
+
+    r = cliente_rol(SUPERVISOR).get(reverse("rendimiento") + "?periodo=diario")
+    assert r.status_code == 200
+    html = r.content.decode()
+    assert "rend-chart-op" in html and "c.rojas" in html and "m.silva" in html
+    assert len(r.context["por_operador"]) == 2
+    assert len(r.context["por_receta_rend"]) >= 1
+    assert len(r.context["por_lote_rend"]) >= 1
+    assert "<style" not in html and "onclick=" not in html
+
+
+# ---- 13. Simulador web integrado de cámara (Admin, persistencia dual y alarmas) ----------------------------
+def test_simulador_web_genera_datos_dual_dispara_alarma_y_restringe_rbac(cliente_rol, datos):
+    assert cliente_rol(OPERADOR).get(reverse("simulador_web")).status_code == 403
+    assert cliente_rol(SUPERVISOR).get(reverse("simulador_web")).status_code == 403
+
+    c_adm = cliente_rol(ADMIN)
+    r = c_adm.post(reverse("simulador_web"), {
+        "batch": datos["batch"].pk,
+        "operador": "c.rojas",
+        "cantidad": 3,
+        "escenario": "RECHAZO_ALTO",
+    })
+    assert r.status_code == 200
+    assert Inspeccion.objects.filter(operador="c.rojas", estado_original="RECHAZADO").count() == 3
+    assert Alarma.objects.filter(tipo="RECHAZOS_SEGUIDOS", estado="ABIERTA").exists()
+    assert EventoAuditoria.objects.filter(accion="SIMULADOR_WEB_EJECUTADO", resultado="EXITO").exists()
+    # Confirma persistencia en MongoDB para el primer registro simulado
+    primera = Inspeccion.objects.filter(operador="c.rojas").first()
+    doc = mongo.obtener(primera.id_externo)
+    assert doc is not None and doc["dispositivo"] == "Simulador-Web-AZA"
+

@@ -184,7 +184,12 @@ class DecisionLoteForm(forms.Form):
 
 
 class CambioEstadoOperacionalForm(forms.Form):
-    entidad = forms.ChoiceField(choices=[("LOTE", "Lote"), ("BATCH", "Batch"), ("ALARMA", "Alarma")])
+    entidad = forms.ChoiceField(choices=[
+        ("LOTE", "Lote"),
+        ("LOTE_DECISION", "Decisión de Lote"),
+        ("BATCH", "Batch"),
+        ("ALARMA", "Alarma"),
+    ])
     registro_id = forms.IntegerField(min_value=1)
     estado_nuevo = forms.CharField(max_length=20)
     motivo = forms.CharField(max_length=300)
@@ -194,3 +199,40 @@ class CambioEstadoOperacionalForm(forms.Form):
         if len(m) < 5:
             raise forms.ValidationError("Debes indicar un motivo descriptivo (mínimo 5 caracteres) para auditar el cambio.")
         return m
+
+
+class SimuladorWebForm(forms.Form):
+    ESCENARIOS = [
+        ("NORMAL", "Operación normal (~80 % aprobadas, ~20 % rechazadas)"),
+        ("APROBADO", "Dentro de tolerancia (todas aprobadas cerca del ángulo ideal)"),
+        ("RECHAZO_ALTO", "Desviación sobre tolerancia (+° · guía Retrasar velocidad / alarma si >= 3)"),
+        ("RECHAZO_BAJO", "Desviación bajo tolerancia (−° · guía Adelantar velocidad / alarma si >= 3)"),
+        ("VARIOS_OPERADORES", "Comparativa multi-operador (distribuye entre 3 operadores de turno)"),
+    ]
+    batch = forms.ModelChoiceField(
+        queryset=Batch.objects.select_related("lote", "receta").order_by("-fecha_registro"),
+        label="Batch de destino (Lote / Receta)",
+        widget=forms.Select(attrs={"class": "form-select form-select-sm"}),
+    )
+    operador = forms.CharField(
+        max_length=60,
+        initial="operador_demo",
+        label="Operador en turno",
+        widget=forms.TextInput(attrs={"class": "form-control form-control-sm", "placeholder": "Ej: operador_demo, c.rojas, m.silva"}),
+    )
+    cantidad = forms.IntegerField(
+        min_value=1,
+        max_value=10,
+        initial=3,
+        label="Cantidad de inspecciones a simular (1–10)",
+        widget=forms.NumberInput(attrs={"class": "form-control form-control-sm", "min": 1, "max": 10}),
+    )
+    escenario = forms.ChoiceField(
+        choices=ESCENARIOS,
+        initial="NORMAL",
+        label="Escenario de simulación",
+        widget=forms.Select(attrs={"class": "form-select form-select-sm"}),
+    )
+
+    def clean_operador(self):
+        return (self.cleaned_data.get("operador") or "").strip() or "operador_demo"

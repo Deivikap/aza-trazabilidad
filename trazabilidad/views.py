@@ -1,5 +1,6 @@
 import csv
 import json
+import secrets
 from collections import defaultdict
 from datetime import datetime, time, timedelta
 from decimal import Decimal
@@ -30,6 +31,7 @@ from .forms import (
     LoteForm,
     ObservacionForm,
     RecetaForm,
+    SimuladorWebForm,
     UsuarioEditarForm,
     UsuarioForm,
 )
@@ -47,7 +49,7 @@ from .models import (
     Receta,
 )
 from .roles import ADMIN, OPERADOR, ROLES, SUPERVISOR, role_of, role_required
-from .services import reconciliar_pendientes
+from .services import procesar, reconciliar_pendientes
 
 User = get_user_model()
 TODOS = ROLES
@@ -788,13 +790,109 @@ def rendimiento(request):
         {"turno": x["turno"], "efectividad": x["efectividad"], "aprobadas": x["aprobadas"], "total": x["total"]}
         for x in por_turno
     ]
+
+    # Comparativa de calidad productiva por Operador en línea (v4.1.0)
+    op_map = defaultdict(lambda: [0, 0, 0, 0.0, 0])  # total, aprob, rech, sum_desv, n_desv
+    rec_map = defaultdict(lambda: [0, 0, 0, 0.0, 0, None, ""])  # total, aprob, rech, sum_desv, n_desv, esp, acero
+    lot_map = defaultdict(lambda: [0, 0, 0, 0.0, 0, set(), ""])  # total, aprob, rech, sum_desv, n_desv, batches, decision
+
+    for op_cod, est, ang, lmin, lmax, r_cod, r_esp, r_ac, l_cod, l_dec, b_id in qs_insp.values_list(
+        "operador", "estado_original", "medicion_angular", "limite_min", "limite_max",
+        "batch__receta__codigo", "batch__receta__espesor_mm", "batch__receta__tipo_acero",
+        "batch__lote__codigo", "batch__lote__decision_supervisor", "batch_id",
+    ).iterator(chunk_size=2000):
+        desv = abs(float(ang) - (float(lmin) + float(lmax)) / 2.0) if (lmin is not None and lmax is not None) else None
+
+        op_key = op_cod or "Sin asignar"
+        o = op_map[op_key]
+        o[0] += 1
+        o[1] += int(est == "APROBADO")
+        o[2] += int(est == "RECHAZADO")
+        if desv is not None:
+            o[3] += desv; o[4] += 1
+
+        rk = r_cod or "— sin receta —"
+        rm = rec_map[rk]
+        rm[0] += 1
+        rm[1] += int(est == "APROBADO")
+        rm[2] += int(est == "RECHAZADO")
+        rm[5] = r_esp
+        rm[6] = r_ac or "—"
+        if desv is not None:
+            rm[3] += desv; rm[4] += 1
+
+        lm = lot_map[l_cod]
+        lm[0] += 1
+        lm[1] += int(est == "APROBADO")
+        lm[2] += int(est == "RECHAZADO")
+        lm[5].add(b_id)
+        lm[6] = l_dec
+        if desv is not None:
+            lm[3] += desv; lm[4] += 1
+
+    por_operador = sorted(
+        [
+            {
+                "operador": k,
+                "total": v[0],
+                "aprobadas": v[1],
+                "rechazadas": v[2],
+                "efectividad": round(100 * v[1] / v[0], 1) if v[0] else 0,
+                "desv_prom": round(v[3] / v[4], 3) if v[4] else None,
+            }
+            for k, v in op_map.items()
+        ],
+        key=lambda x: (-x["efectividad"], -x["total"], x["operador"]),
+    )
+    chart_operadores = [
+        {"etiqueta": x["operador"], "efectividad": x["efectividad"], "aprobadas": x["aprobadas"], "total": x["total"]}
+        for x in por_operador[:8]
+    ]
+    por_receta_rend = sorted(
+        [
+            {
+                "codigo": k,
+                "espesor": v[5],
+                "acero": v[6],
+                "total": v[0],
+                "aprobadas": v[1],
+                "rechazadas": v[2],
+                "efectividad": round(100 * v[1] / v[0], 1) if v[0] else 0,
+                "pct_rechazo": round(100 * v[2] / v[0], 1) if v[0] else 0,
+                "desv_prom": round(v[3] / v[4], 3) if v[4] else None,
+            }
+            for k, v in rec_map.items()
+        ],
+        key=lambda x: (-x["total"], x["codigo"]),
+    )
+    por_lote_rend = sorted(
+        [
+            {
+                "codigo": k,
+                "batches": len(v[5]),
+                "decision": v[6],
+                "total": v[0],
+                "aprobadas": v[1],
+                "rechazadas": v[2],
+                "efectividad": round(100 * v[1] / v[0], 1) if v[0] else 0,
+                "desv_prom": round(v[3] / v[4], 3) if v[4] else None,
+            }
+            for k, v in lot_map.items()
+        ],
+        key=lambda x: (-x["total"], x["codigo"]),
+    )
+
     return render(request, "trazabilidad/rendimiento.html", dict(
         periodo=periodo,
         etiqueta_periodo=etiqueta_periodo,
         resumen_horizontes=resumen_horizontes,
         por_turno=por_turno,
+        por_operador=por_operador,
+        por_receta_rend=por_receta_rend,
+        por_lote_rend=por_lote_rend,
         personal=personal,
         chart_efectividad=chart_efectividad,
+        chart_operadores=chart_operadores,
     ))
 
 
@@ -869,6 +967,26 @@ def estados_operacionales(request):
                     messages.success(request, f"Lote {obj.codigo} cambiado de {anterior} a {nuevo} (auditado).")
                 else:
                     messages.info(request, f"El lote {obj.codigo} ya se encuentra en estado {nuevo}.")
+            elif ent == "LOTE_DECISION" and nuevo in ("PENDIENTE", "APROBADO", "RECHAZADO"):
+                obj = get_object_or_404(Lote, pk=rid)
+                anterior = obj.decision_supervisor
+                if anterior != nuevo:
+                    obj.decision_supervisor = nuevo
+                    obj.supervisor_decision = request.user
+                    obj.fecha_decision = timezone.now()
+                    obj.comentario_decision = f"[Rectificado por Admin] {motivo}"[:300]
+                    obj.save(update_fields=[
+                        "decision_supervisor", "supervisor_decision", "fecha_decision", "comentario_decision"
+                    ])
+                    CambioEstadoOperacional.objects.create(
+                        entidad="LOTE", codigo_entidad=obj.codigo,
+                        estado_anterior=f"DEC:{anterior}", estado_nuevo=f"DEC:{nuevo}",
+                        motivo=motivo, usuario=request.user,
+                    )
+                    registrar(request, "LOTE_DECISION_RECTIFICADA", "EXITO", "Lote", f"{obj.codigo}:{anterior}->{nuevo}")
+                    messages.success(request, f"Decisión del lote {obj.codigo} rectificada de {anterior} a {nuevo} (auditado).")
+                else:
+                    messages.info(request, f"El lote {obj.codigo} ya tenía la decisión {nuevo}.")
             elif ent == "BATCH" and nuevo in ("EN_PROCESO", "FIN"):
                 obj = get_object_or_404(Batch, pk=rid)
                 anterior = obj.estado
@@ -918,6 +1036,78 @@ def estados_operacionales(request):
         alarmas=Alarma.objects.select_related("inspeccion__batch").order_by("-fecha_hora")[:30],
         historial_cambios=CambioEstadoOperacional.objects.select_related("usuario")[:50],
     ))
+
+
+@role_required(ADMIN)
+def simulador_web(request):
+    """Simulador web integrado de cámara industrial (1.660 fps) para generar datos en vivo en SQL + MongoDB."""
+    form = SimuladorWebForm(request.POST or None)
+    resultados = []
+    if request.method == "POST" and form.is_valid():
+        batch = form.cleaned_data["batch"]
+        operador_base = form.cleaned_data["operador"]
+        cantidad = form.cleaned_data["cantidad"]
+        escenario = form.cleaned_data["escenario"]
+        rng = secrets.SystemRandom()
+        rec = batch.receta
+        tol_min = float(rec.tol_angular_min) if rec else -1.5
+        tol_max = float(rec.tol_angular_max) if rec else 1.5
+        ideal = float(rec.angulo_ideal) if rec else 0.0
+        ops_pool = (operador_base, "c.rojas", "m.silva")
+        tag = secrets.token_hex(3).upper()
+
+        for k in range(cantidad):
+            op_actual = ops_pool[k % len(ops_pool)] if escenario == "VARIOS_OPERADORES" else operador_base
+            if escenario == "APROBADO":
+                ang = round(rng.uniform(tol_min * 0.65, tol_max * 0.65), 3)
+            elif escenario == "RECHAZO_ALTO":
+                ang = round(tol_max + rng.uniform(0.35, 1.45), 3)
+            elif escenario == "RECHAZO_BAJO":
+                ang = round(tol_min - rng.uniform(0.35, 1.45), 3)
+            else:
+                if rng.random() < 0.8:
+                    ang = round(rng.uniform(tol_min * 0.85, tol_max * 0.85), 3)
+                else:
+                    ang = round((tol_max + rng.uniform(0.25, 1.3)) if rng.random() < 0.5 else (tol_min - rng.uniform(0.25, 1.3)), 3)
+
+            if rec is None:
+                estado_orig = "SIN_RECETA"
+            else:
+                estado_orig = "APROBADO" if (tol_min <= ang <= tol_max) else "RECHAZADO"
+
+            idx = f"SIMWEB-{tag}-{k + 1:02d}"
+            payload_sim = {
+                "id_externo": idx,
+                "lote_codigo": batch.lote.codigo,
+                "batch_codigo": batch.codigo,
+                "receta_codigo": rec.codigo if rec else None,
+                "fecha_hora": timezone.now().isoformat(),
+                "medicion_angular": ang,
+                "estado_original": estado_orig,
+                "operador": op_actual,
+                "camara_fps": 1660,
+                "dispositivo": "Simulador-Web-AZA",
+                "angulo_ideal_ref": ideal,
+            }
+            st, body = procesar(payload_sim, request=request)
+            resultados.append({
+                "id_externo": idx,
+                "operador": op_actual,
+                "angulo": ang,
+                "estado": estado_orig,
+                "http_status": st,
+                "alarmas": body.get("alarmas", []),
+                "pk": body.get("id"),
+            })
+        registrar(
+            request, "SIMULADOR_WEB_EJECUTADO", "EXITO", "Inspeccion",
+            f"batch={batch.codigo};n={len(resultados)};escenario={escenario}",
+        )
+        messages.success(
+            request,
+            f"Se simularon {len(resultados)} inspecciones en {batch.codigo} (persistidas en BD relacional y MongoDB).",
+        )
+    return render(request, "trazabilidad/simulador.html", dict(form=form, resultados=resultados))
 
 
 @role_required(ADMIN)

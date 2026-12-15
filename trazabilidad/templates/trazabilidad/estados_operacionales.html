@@ -1,14 +1,43 @@
 {% extends "trazabilidad/base.html" %}{% block title %}Estados operacionales auditados · Aceros AZA{% endblock %}
 {% block content %}
-<h1 class="h4 mb-3">Gestión auditada de estados operacionales</h1>
+<h1 class="h4 mb-3">Gestión auditada de estados operacionales y rectificación de lotes</h1>
 <div class="alert alert-info small">
-  🔒 <b>Segregación e inmutabilidad (RF-10):</b> el Administrador puede cambiar estados operacionales autorizados de <b>Lotes</b>, <b>Batches</b> y <b>Alarmas</b> indicando un motivo obligatorio (mín. 5 caracteres). Las inspecciones originales de la cámara permanecen 100 % inmutables a nivel ORM y triggers SQL.
+  🔒 <b>Segregación e inmutabilidad (RF-10):</b> el Administrador puede cambiar estados operacionales autorizados (<b>Lotes</b>, <b>Batches</b>, <b>Alarmas</b>) y <b>rectificar la decisión de aprobación/rechazo de un Lote</b> en caso de error operativo, registrando obligatoriamente motivo, usuario, fecha y hora. Las inspecciones individuales de la cámara permanecen 100 % inmutables.
 </div>
 
 <div class="row g-3 mb-4">
-  <div class="col-lg-4">
+  <div class="col-md-6 col-lg-3">
+    <div class="card h-100 border-primary">
+      <div class="card-header bg-white fw-semibold">Rectificar decisión de Lote</div>
+      <div class="card-body">
+        <form method="post">{% csrf_token %}
+          <input type="hidden" name="entidad" value="LOTE_DECISION">
+          <div class="mb-2">
+            <label class="form-label small" for="eo_ldec">Lote</label>
+            <select id="eo_ldec" name="registro_id" class="form-select form-select-sm" required>
+              {% for l in lotes %}<option value="{{ l.pk }}">{{ l.codigo }} ({{ l.get_decision_supervisor_display }})</option>{% endfor %}
+            </select>
+          </div>
+          <div class="mb-2">
+            <label class="form-label small" for="eo_ldec_est">Nueva decisión</label>
+            <select id="eo_ldec_est" name="estado_nuevo" class="form-select form-select-sm" required>
+              <option value="APROBADO">Aprobado</option>
+              <option value="RECHAZADO">Rechazado</option>
+              <option value="PENDIENTE">Pendiente (reabrir revisión)</option>
+            </select>
+          </div>
+          <div class="mb-3">
+            <label class="form-label small" for="eo_ldec_mot">Motivo obligatorio</label>
+            <input id="eo_ldec_mot" name="motivo" class="form-control form-control-sm" minlength="5" maxlength="300" placeholder="Ej: Corrección de error de ingreso" required>
+          </div>
+          <button class="btn btn-aza btn-sm w-100">Rectificar y auditar</button>
+        </form>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-6 col-lg-3">
     <div class="card h-100">
-      <div class="card-header">Cambiar estado de Lote</div>
+      <div class="card-header">Estado operativo de Lote</div>
       <div class="card-body">
         <form method="post">{% csrf_token %}
           <input type="hidden" name="entidad" value="LOTE">
@@ -34,9 +63,9 @@
       </div>
     </div>
   </div>
-  <div class="col-lg-4">
+  <div class="col-md-6 col-lg-3">
     <div class="card h-100">
-      <div class="card-header">Cambiar estado de Batch</div>
+      <div class="card-header">Estado operativo de Batch</div>
       <div class="card-body">
         <form method="post">{% csrf_token %}
           <input type="hidden" name="entidad" value="BATCH">
@@ -62,9 +91,9 @@
       </div>
     </div>
   </div>
-  <div class="col-lg-4">
+  <div class="col-md-6 col-lg-3">
     <div class="card h-100">
-      <div class="card-header">Cambiar estado de Alarma</div>
+      <div class="card-header">Estado de Alarma</div>
       <div class="card-body">
         <form method="post">{% csrf_token %}
           <input type="hidden" name="entidad" value="ALARMA">
@@ -92,7 +121,7 @@
   </div>
 </div>
 
-<h2 class="h6 mb-2">Bitácora inmutable de cambios de estado operacional</h2>
+<h2 class="h6 mb-2">Bitácora inmutable de cambios y rectificaciones</h2>
 <div class="table-responsive">
   <table class="table table-sm bg-white">
     <thead><tr><th>Fecha y hora</th><th>Usuario</th><th>Entidad</th><th>Código</th><th>Transición</th><th>Motivo registrado</th></tr></thead>
