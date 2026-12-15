@@ -29,6 +29,7 @@
   <li class="nav-item"><a class="nav-link" href="{% url 'auditoria' %}">Auditoría</a></li>{% endif %}
  </ul>
  <span class="me-2 small text-muted text-nowrap">{{ user.get_full_name|default:user.username }} · <b>{{ rol }}</b></span>
+ <button type="button" class="btn btn-outline-secondary btn-sm me-1 text-nowrap" data-theme-toggle aria-label="Alternar modo oscuro">Oscuro</button>
  <form method="post" action="{% url 'logout' %}" class="d-inline">{% csrf_token %}<button class="btn btn-outline-secondary btn-sm">Salir</button></form>
  </div></div></nav>{% endif %}
 <main class="container py-4">
@@ -38,7 +39,7 @@
 <footer class="footer-aza no-print">
   <div class="container d-flex flex-wrap justify-content-between align-items-center gap-2">
     <div><b>Aceros AZA · Plataforma de Trazabilidad del Trefilado</b> · <code>{{ app_version }}</code></div>
-    <div>Elaborado por <b>{{ app_autor }}</b> · Ingeniería en Ciberseguridad INACAP · <a href="{% url 'acerca_de' %}">Acerca de</a></div>
+    <div>Elaborado por <b>{{ app_autor }}</b> · Ingeniería en Ciberseguridad INACAP · <a href="{% url 'acerca_de' %}">Acerca de</a> · <button type="button" class="btn btn-link btn-sm p-0 align-baseline" data-theme-toggle>Modo oscuro</button></div>
   </div>
 </footer>
 <script src="{% static 'trazabilidad/bootstrap.bundle.min.js' %}"></script>

@@ -22,8 +22,18 @@
     return { ctx: ctx, w: width, h: heightPx };
   }
 
+  function isDark() {
+    return document.documentElement.getAttribute("data-theme") === "dark";
+  }
+
+  function themeColors() {
+    return isDark()
+      ? { txt: "#e2e8f0", muted: "#94a3b8", grid: "#24344d", track: "#1e293b", border: "#334155", line: "#60a5fa" }
+      : { txt: "#212529", muted: "#495057", grid: "#e9ecef", track: "#f1f5f9", border: "#cbd5e1", line: "#0e4d92" };
+  }
+
   function drawEmpty(ctx, w, h, msg) {
-    ctx.fillStyle = "#6c757d";
+    ctx.fillStyle = themeColors().muted;
     ctx.font = "13px system-ui, -apple-system, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
@@ -164,10 +174,11 @@
     var total = (data.aprobadas || 0) + (data.rechazadas || 0) + (data.sin_receta || 0);
     if (total === 0) return drawEmpty(ctx, w, h, "Sin inspecciones registradas");
 
+    var tc = themeColors();
     var rows = [
-      { label: "[OK] Aprobado", val: data.aprobadas || 0, color: "#1d6e2e", bg: "#e8f5e9" },
-      { label: "[!] Rechazado", val: data.rechazadas || 0, color: "#b71c1c", bg: "#fdecea" },
-      { label: "Sin receta", val: data.sin_receta || 0, color: "#7a5800", bg: "#fff8e1" }
+      { label: "[OK] Aprobado", val: data.aprobadas || 0, color: "#1d6e2e", bg: isDark() ? "#142e1d" : "#e8f5e9" },
+      { label: "[!] Rechazado", val: data.rechazadas || 0, color: "#b71c1c", bg: isDark() ? "#38161a" : "#fdecea" },
+      { label: "Sin receta", val: data.sin_receta || 0, color: "#b45309", bg: isDark() ? "#332810" : "#fff8e1" }
     ];
     var left = 115, right = 74, barW = Math.max(w - left - right, 80);
     var top = 26, rowH = 52;
@@ -177,7 +188,7 @@
       var pct = Math.round((r.val * 1000) / total) / 10;
       var fillW = Math.round((r.val / total) * barW);
 
-      ctx.fillStyle = "#212529";
+      ctx.fillStyle = tc.txt;
       ctx.font = "600 12px system-ui, -apple-system, sans-serif";
       ctx.textAlign = "right";
       ctx.textBaseline = "middle";
@@ -185,7 +196,7 @@
 
       ctx.fillStyle = r.bg;
       ctx.fillRect(left, y, barW, 28);
-      ctx.strokeStyle = "#dee2e6";
+      ctx.strokeStyle = tc.border;
       ctx.strokeRect(left, y, barW, 28);
 
       if (fillW > 0) {
@@ -193,7 +204,7 @@
         ctx.fillRect(left, y, Math.max(fillW, 4), 28);
       }
 
-      ctx.fillStyle = "#212529";
+      ctx.fillStyle = tc.txt;
       ctx.font = "600 12px system-ui, -apple-system, sans-serif";
       ctx.textAlign = "left";
       ctx.fillText(r.val + " (" + pct + "%)", left + barW + 8, y + 14);
@@ -230,9 +241,10 @@
       return pad.t + ((maxV - v) / (maxV - minV)) * ph;
     }
 
-    ctx.strokeStyle = "#e9ecef";
+    var tc = themeColors();
+    ctx.strokeStyle = tc.grid;
     ctx.lineWidth = 1;
-    ctx.fillStyle = "#495057";
+    ctx.fillStyle = tc.muted;
     ctx.font = "11px system-ui, -apple-system, sans-serif";
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
@@ -253,7 +265,7 @@
     if (ref) {
       ctx.save();
       ctx.setLineDash([5, 4]);
-      ctx.strokeStyle = "#6c757d";
+      ctx.strokeStyle = tc.muted;
       ctx.lineWidth = 1;
       [ref.min, ref.max].forEach(function (lim) {
         var yl = yOf(lim);
@@ -265,7 +277,7 @@
       ctx.restore();
     }
 
-    ctx.strokeStyle = "#0e4d92";
+    ctx.strokeStyle = tc.line;
     ctx.lineWidth = 2;
     ctx.beginPath();
     pts.forEach(function (p, i) {
@@ -277,7 +289,7 @@
 
     pts.forEach(function (p, i) {
       var x = xOf(i), y = yOf(p.angulo);
-      ctx.fillStyle = p.estado === "RECHAZADO" ? "#c62828" : (p.estado === "SIN_RECETA" ? "#f9a825" : "#1d6e2e");
+      ctx.fillStyle = p.estado === "RECHAZADO" ? "#ef4444" : (p.estado === "SIN_RECETA" ? "#f59e0b" : "#22c55e");
       ctx.beginPath();
       ctx.arc(x, y, 4, 0, Math.PI * 2);
       ctx.fill();
@@ -286,7 +298,7 @@
       ctx.stroke();
     });
 
-    ctx.fillStyle = "#495057";
+    ctx.fillStyle = tc.muted;
     ctx.font = "11px system-ui, -apple-system, sans-serif";
     ctx.textBaseline = "top";
     var idxs = pts.length <= 3 ? pts.map(function (_, i) { return i; }) : [0, Math.floor((pts.length - 1) / 2), pts.length - 1];
@@ -307,13 +319,14 @@
     var ph = h - pad.t - pad.b;
     var maxVal = Math.max.apply(null, rows.map(function (r) { return r.total; }).concat([1]));
 
+    var tc = themeColors();
     ctx.font = "11px system-ui, -apple-system, sans-serif";
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillStyle = "#0e4d92"; ctx.fillRect(pad.l, 8, 12, 10);
-    ctx.fillStyle = "#212529"; ctx.fillText("Total", pad.l + 16, 13);
+    ctx.fillStyle = tc.line; ctx.fillRect(pad.l, 8, 12, 10);
+    ctx.fillStyle = tc.txt; ctx.fillText("Total", pad.l + 16, 13);
     ctx.fillStyle = "#c62828"; ctx.fillRect(pad.l + 64, 8, 12, 10);
-    ctx.fillStyle = "#212529"; ctx.fillText("Rechazadas", pad.l + 80, 13);
+    ctx.fillStyle = tc.txt; ctx.fillText("Rechazadas", pad.l + 80, 13);
 
     var groupW = pw / rows.length;
     var barW = Math.min(34, groupW * 0.32);
@@ -324,19 +337,19 @@
       var hRec = (r.rechazadas / maxVal) * ph;
       var yBase = pad.t + ph;
 
-      ctx.fillStyle = "#0e4d92";
+      ctx.fillStyle = tc.line;
       ctx.fillRect(cx - barW - 2, yBase - hTot, barW, hTot);
       ctx.fillStyle = "#c62828";
       ctx.fillRect(cx + 2, yBase - hRec, barW, hRec);
 
-      ctx.fillStyle = "#212529";
+      ctx.fillStyle = tc.txt;
       ctx.font = "600 11px system-ui, -apple-system, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "bottom";
       ctx.fillText(String(r.total), cx - barW / 2 - 2, yBase - hTot - 3);
       ctx.fillText(String(r.rechazadas), cx + barW / 2 + 2, yBase - hRec - 3);
 
-      ctx.fillStyle = "#495057";
+      ctx.fillStyle = tc.muted;
       ctx.font = "11px system-ui, -apple-system, sans-serif";
       ctx.textBaseline = "top";
       ctx.fillText(r.turno, cx, yBase + 8);
@@ -354,13 +367,14 @@
     var ph = h - pad.t - pad.b;
     var maxPct = Math.max.apply(null, rows.map(function (r) { return r.pct_rechazo; }).concat([25]));
 
+    var tc = themeColors();
     ctx.font = "11px system-ui, -apple-system, sans-serif";
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     ctx.fillStyle = "rgba(183, 28, 28, 0.72)"; ctx.fillRect(pad.l, 8, 12, 10);
-    ctx.fillStyle = "#212529"; ctx.fillText("% Rechazo diario", pad.l + 16, 13);
-    ctx.fillStyle = "#0e4d92"; ctx.fillRect(pad.l + 128, 8, 12, 10);
-    ctx.fillStyle = "#212529"; ctx.fillText("Desv. prom. (°)", pad.l + 144, 13);
+    ctx.fillStyle = tc.txt; ctx.fillText("% Rechazo diario", pad.l + 16, 13);
+    ctx.fillStyle = tc.line; ctx.fillRect(pad.l + 128, 8, 12, 10);
+    ctx.fillStyle = tc.txt; ctx.fillText("Desv. prom. (°)", pad.l + 144, 13);
 
     var slotW = pw / rows.length;
     var barW = Math.min(30, slotW * 0.5);
@@ -373,13 +387,13 @@
       ctx.fillStyle = "rgba(183, 28, 28, 0.72)";
       ctx.fillRect(cx - barW / 2, yBase - bh, barW, bh);
 
-      ctx.fillStyle = "#212529";
+      ctx.fillStyle = tc.txt;
       ctx.font = "600 10px system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "bottom";
       ctx.fillText(r.pct_rechazo + "%", cx, yBase - bh - 3);
 
-      ctx.fillStyle = "#495057";
+      ctx.fillStyle = tc.muted;
       ctx.font = "11px system-ui, sans-serif";
       ctx.textBaseline = "top";
       ctx.fillText(r.dia, cx, yBase + 8);
@@ -387,7 +401,7 @@
 
     // Línea de desviación promedio
     var maxDesv = Math.max.apply(null, rows.map(function (r) { return r.desv_prom; }).concat([1.5]));
-    ctx.strokeStyle = "#0e4d92";
+    ctx.strokeStyle = tc.line;
     ctx.lineWidth = 2;
     ctx.beginPath();
     rows.forEach(function (r, idx) {
@@ -401,7 +415,7 @@
     rows.forEach(function (r, idx) {
       var cx = pad.l + idx * slotW + slotW / 2;
       var y = yBase - (r.desv_prom / maxDesv) * ph * 0.85;
-      ctx.fillStyle = "#0e4d92";
+      ctx.fillStyle = tc.line;
       ctx.beginPath();
       ctx.arc(cx, y, 3.5, 0, Math.PI * 2);
       ctx.fill();
@@ -416,6 +430,7 @@
     var ctx = c.ctx, w = c.w, h = c.h;
     if (!rows || !rows.length) return drawEmpty(ctx, w, h, "Sin datos en el período seleccionado");
 
+    var tc = themeColors();
     var left = 125, right = 92, barW = Math.max(w - left - right, 80);
     var top = 24, rowH = 52;
     rows.forEach(function (r, idx) {
@@ -424,15 +439,15 @@
       var fillW = Math.round((pct / 100) * barW);
       var color = pct >= 85 ? "#1d6e2e" : (pct >= 65 ? "#b45309" : "#b71c1c");
 
-      ctx.fillStyle = "#212529";
+      ctx.fillStyle = tc.txt;
       ctx.font = "600 12px system-ui, -apple-system, sans-serif";
       ctx.textAlign = "right";
       ctx.textBaseline = "middle";
       ctx.fillText(r.etiqueta || r.turno, left - 10, y + 14);
 
-      ctx.fillStyle = "#f1f5f9";
+      ctx.fillStyle = tc.track;
       ctx.fillRect(left, y, barW, 28);
-      ctx.strokeStyle = "#cbd5e1";
+      ctx.strokeStyle = tc.border;
       ctx.strokeRect(left, y, barW, 28);
 
       if (fillW > 0) {
@@ -440,7 +455,7 @@
         ctx.fillRect(left, y, Math.max(fillW, 4), 28);
       }
 
-      ctx.fillStyle = "#212529";
+      ctx.fillStyle = tc.txt;
       ctx.font = "600 12px system-ui, -apple-system, sans-serif";
       ctx.textAlign = "left";
       ctx.fillText(pct + "% (" + r.aprobadas + "/" + r.total + ")", left + barW + 8, y + 14);
@@ -457,8 +472,30 @@
     document.querySelectorAll("canvas[data-chart='operadores']").forEach(drawEfectividad);
   }
 
+  function applyTheme(theme) {
+    var dark = theme === "dark";
+    if (dark) document.documentElement.setAttribute("data-theme", "dark");
+    else document.documentElement.removeAttribute("data-theme");
+    document.querySelectorAll("[data-theme-toggle]").forEach(function (btn) {
+      btn.textContent = dark ? (btn.classList.contains("btn-link") ? "Modo claro" : "Claro")
+                             : (btn.classList.contains("btn-link") ? "Modo oscuro" : "Oscuro");
+    });
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
+    var saved = null;
+    try { saved = window.localStorage.getItem("aza_theme"); } catch (_) { saved = null; }
+    applyTheme(saved === "dark" ? "dark" : "light");
     renderAll();
+
+    document.querySelectorAll("[data-theme-toggle]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var next = isDark() ? "light" : "dark";
+        try { window.localStorage.setItem("aza_theme", next); } catch (_) {}
+        applyTheme(next);
+        renderAll();
+      });
+    });
 
     document.querySelectorAll("[data-print-report]").forEach(function (btn) {
       btn.addEventListener("click", function () {
